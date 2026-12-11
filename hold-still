@@ -1,0 +1,26 @@
+#!/bin/bash
+# Runs the app in this terminal. Photos access belongs to the app, so it must be started through `open`.
+set -uo pipefail
+root="$(cd "$(dirname "$0")" && pwd)"
+source "$root/require-macos-27.sh"
+
+app="$root/build/HoldStill.app"
+if [[ ! -d "$app" ]]; then
+    echo "Hold Still isn't built yet. Run ./build.sh first." >&2
+    exit 1
+fi
+if ! terminal="$(tty)"; then
+    echo "Run Hold Still in a terminal." >&2
+    exit 1
+fi
+
+# The app ends when this script does.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+# Suspending would leave the app and the shell both reading from the terminal.
+trap '' TSTP
+
+# In the background so that a signal ends this script at once.
+open -n -g -W --stdin "$terminal" --stdout "$terminal" --stderr "$terminal" "$app" --args -launcher-pid $$ &
+wait $!
