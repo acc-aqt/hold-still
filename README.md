@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="icon/icon.png" width="128" alt="Hold Still icon">
+</p>
+
 # Hold Still
 
 Hold Still frees space by replacing the Live Photos in albums you choose with still photos. It's a command-line tool for macOS.

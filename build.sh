@@ -11,8 +11,9 @@ binary="$(swift build "${flags[@]}" --show-bin-path)/HoldStill"
 
 app=build/HoldStill.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Info.plist "$app/Contents/Info.plist"
+cp icon/HoldStill.icns "$app/Contents/Resources/HoldStill.icns"
 cp "$binary" "$app/Contents/MacOS/HoldStill"
 codesign --force --sign - "$app"
 

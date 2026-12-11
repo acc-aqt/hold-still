@@ -8,6 +8,8 @@
     <string>Hold Still</string>
     <key>CFBundleExecutable</key>
     <string>HoldStill</string>
+    <key>CFBundleIconFile</key>
+    <string>HoldStill</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleVersion</key>
