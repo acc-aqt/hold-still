@@ -1,4 +1,5 @@
 import AppKit
+import Foundation
 import HoldStillCore
 
 let launcher = pid_t(UserDefaults.standard.integer(forKey: "launcher-pid"))
@@ -12,7 +13,11 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 
 Task.detached {
-    await RunEngine(library: PhotosPhotoLibrary(), terminal: StandardTerminal()).run()
+    await RunEngine(
+        library: PhotosPhotoLibrary(),
+        terminal: StandardTerminal(),
+        journalFolder: .applicationSupportDirectory.appending(path: "Hold Still/Journal")
+    ).run()
     exit(0)
 }
 

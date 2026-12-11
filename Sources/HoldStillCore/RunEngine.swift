@@ -1,11 +1,15 @@
+import Foundation
+
 public struct RunEngine {
     private let library: any PhotoLibrary
     private let interface: CommandLineInterface
+    private let journalFolder: URL
     private let batchSize: Int
 
     /// Each batch of originals is deleted with one prompt from macOS.
-    public init(library: any PhotoLibrary, terminal: any Terminal, batchSize: Int = 50) {
+    public init(library: any PhotoLibrary, terminal: any Terminal, journalFolder: URL, batchSize: Int = 50) {
         self.library = library
+        self.journalFolder = journalFolder
         self.batchSize = batchSize
         interface = CommandLineInterface(terminal: terminal)
     }
@@ -22,6 +26,16 @@ public struct RunEngine {
         case .full: break
         }
 
+        let journal: Journal
+        let earlier: EarlierRuns
+        do {
+            journal = try Journal(folder: journalFolder)
+            earlier = try reviewEarlierRuns(journal)
+        } catch {
+            return .journalUnusable(error.localizedDescription)
+        }
+        interface.show(earlier)
+
         let albums = library.albums().filter(\.isRegular)
         if albums.isEmpty {
             return .noAlbums
@@ -30,13 +44,13 @@ public struct RunEngine {
         switch interface.chooseAlbums(from: albums) {
         case .cancelled: return .cancelled
         case .nothing: return .nothingSelected
-        case .selected(let selected): return await replacePhotos(in: selected)
+        case .selected(let selected): return await replacePhotos(in: selected, journal)
         }
     }
 
-    private func replacePhotos(in selected: [Album]) async -> Ending {
+    private func replacePhotos(in selected: [Album], _ journal: Journal) async -> Ending {
         interface.showReadingPhotos()
-        let preview = makePreview(of: selected)
+        let preview = makePreview(of: selected, journal)
         interface.show(preview)
         if preview.photosToConvert.isEmpty {
             return .nothingEligible
@@ -45,7 +59,15 @@ public struct RunEngine {
         guard interface.confirm() else { return .cancelled }
         guard interface.confirmUnderICloudLimit() else { return .iCloudLimitNotConfirmed }
 
-        var conversion = Conversion(library: library, interface: interface)
+        let lost = photosWithLostStills(preview.photosToConvert, journal)
+        let mayRemake = !lost.isEmpty && interface.confirmRemakingStills(of: lost.map(name))
+
+        var conversion = Conversion(
+            library: library,
+            interface: interface,
+            journal: journal,
+            remakingStillsOf: mayRemake ? Set(lost) : []
+        )
         var summary = await conversion.run(preview.photosToConvert, batchSize: batchSize)
         for (reason, skipped) in preview.skipped {
             summary.skipped[reason, default: 0] += skipped.photoCount
@@ -53,7 +75,40 @@ public struct RunEngine {
         return .finished(summary)
     }
 
-    private func makePreview(of selected: [Album]) -> Preview {
+    /// Finds what the user, or a deletion that was confirmed late, did to unfinished photos since the last run.
+    private func reviewEarlierRuns(_ journal: Journal) throws -> EarlierRuns {
+        var earlier = EarlierRuns()
+        for entry in journal.all where entry.state != .originalDeleted {
+            guard let stillID = entry.stillID else { continue }
+            let stillExists = library.photo(stillID) != nil
+            switch library.photo(entry.originalID) {
+            case nil where stillExists:
+                try journal.record(.originalDeleted, entry.originalID)
+                earlier.replaced.append(name(of: stillID))
+            case nil where entry.state != .bothMissing:
+                try journal.record(.bothMissing, entry.originalID)
+                earlier.bothMissing += 1
+            case let original? where stillExists && (!original.isLive || SkipReason(for: original) != nil):
+                earlier.changed.append(name(of: entry.originalID))
+            default:
+                break
+            }
+        }
+        return earlier
+    }
+
+    private func photosWithLostStills(_ photos: [SelectedPhoto], _ journal: Journal) -> [Photo.ID] {
+        photos.map(\.id).filter { originalID in
+            guard let stillID = journal.entry(for: originalID)?.stillID else { return false }
+            return library.photo(stillID) == nil
+        }
+    }
+
+    private func name(of photoID: Photo.ID) -> PhotoName {
+        PhotoName(library.details(ofPhoto: photoID))
+    }
+
+    private func makePreview(of selected: [Album], _ journal: Journal) -> Preview {
         let selectedIDs = Set(selected.map(\.id))
         var preview = Preview()
         for (photo, albumID) in livePhotos(in: selected) {
@@ -61,6 +116,14 @@ public struct RunEngine {
             if let reason = SkipReason(for: photo) {
                 preview.skipped[reason, default: SpaceEstimate()].add(size)
                 continue
+            }
+            let entry = journal.entry(for: photo.id)
+            if entry?.state == .originalDeleted {
+                preview.skipped[.recovered, default: SpaceEstimate()].add(size)
+                continue
+            }
+            if let stillID = entry?.stillID, library.photo(stillID) != nil {
+                preview.alreadyHaveStills += 1
             }
             preview.photosToConvert.append(SelectedPhoto(id: photo.id, albumID: albumID))
             preview.eligible.add(size)

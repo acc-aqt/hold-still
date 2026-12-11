@@ -11,9 +11,22 @@ struct FakePhoto {
 
 struct FakeError: Error {}
 
+/// A moment at which Hold Still is killed.
+enum CrashPoint: CaseIterable, Sendable {
+    case readingImage
+    case beforeRecordingStill
+    case beforeSavingStill
+    case afterSavingStill
+    case beforeSettingDate
+    case afterSettingDate
+    case beforeDeleting
+    case afterDeleting
+}
+
 final class FakePhotoLibrary: PhotoLibrary {
     var access = PhotosAccess.full
-    /// The photos in the library, by identifier. A still is identified as "still of" its original.
+    /// The photos in the library, by identifier. A still is identified as "still of" its original,
+    /// and a second still of the same original as "second still of" it.
     private(set) var photos: [String: FakePhoto] = [:]
     /// The photos in each album, in order.
     private(set) var members: [String: [String]] = [:]
@@ -22,6 +35,10 @@ final class FakePhotoLibrary: PhotoLibrary {
     /// Photos whose image data can't be read, and why.
     var unreadable: [String: any Error] = [:]
     var failsToCreateStillOf: Set<String> = []
+    /// Originals whose stills Photos doesn't save, or saves but reports an error for, after saying which still it will be.
+    var losesConnectionCreatingStillOf: Set<String> = []
+    var reportsErrorAfterCreatingStillOf: Set<String> = []
+    private var hasMadeStill: Set<String> = []
     var photosWithUnreportedAlbums: Set<String> = []
     var failsToSetDate = false
     var putsStillsLast = false
@@ -32,7 +49,28 @@ final class FakePhotoLibrary: PhotoLibrary {
     var afterCreatingStill: (String) -> Void = { _ in }
     var ignoresDeletionOf: Set<String> = []
     var deletionError: (any Error)?
+    /// Counts down the times that Hold Still passes each point. It is killed there on reaching zero.
+    var crashAfter: [CrashPoint: Int] = [:]
+    var onPassing: [CrashPoint: () -> Void] = [:]
+    /// Runs while macOS's delete prompt is open.
+    var duringDeletion: () async -> Void = {}
+    /// Called when Hold Still is killed.
+    var onCrash: () -> Void = {}
+    let journalFolder = FileManager.default.temporaryDirectory.appending(path: "hold-still-tests/\(UUID())/Journal")
     private var allAlbums: [Album] = []
+
+    deinit { try? FileManager.default.removeItem(at: journalFolder.deletingLastPathComponent()) }
+
+    /// Never returns if Hold Still is killed at this point.
+    private func pass(_ point: CrashPoint) async {
+        onPassing[point]?()
+        guard let left = crashAfter[point] else { return }
+        crashAfter[point] = left - 1
+        if left == 1 {
+            onCrash()
+            await withUnsafeContinuation { (_: UnsafeContinuation<Void, Never>) in }
+        }
+    }
 
     func addAlbum(
         _ id: String,
@@ -104,6 +142,7 @@ final class FakePhotoLibrary: PhotoLibrary {
     func resources(ofPhoto photoID: String) -> [PhotoResource] { photos[photoID]?.resources ?? [] }
 
     func imageData(ofPhoto photoID: String) async throws -> Data {
+        await pass(.readingImage)
         if let error = unreadable[photoID] { throw error }
         guard let photo = photos[photoID] else { throw FakeError() }
         return photo.imageData
@@ -113,10 +152,15 @@ final class FakePhotoLibrary: PhotoLibrary {
         ofPhoto originalID: String,
         imageData: Data,
         details: PhotoDetails,
-        inAlbums albumIDs: [String]
+        inAlbums albumIDs: [String],
+        willCreate: @escaping (String) throws -> Void
     ) async throws -> String {
         if failsToCreateStillOf.contains(originalID) { throw FakeError() }
-        let id = "still of \(originalID)"
+        let id = hasMadeStill.insert(originalID).inserted ? "still of \(originalID)" : "second still of \(originalID)"
+        await pass(.beforeRecordingStill)
+        try willCreate(id)
+        await pass(.beforeSavingStill)
+        if losesConnectionCreatingStillOf.contains(originalID) { throw FakeError() }
         addPhoto(id, isLive: false, imageData: imageData, resources: [.image], details: details)
         alterStill(&photos[id]!)
         for albumID in albumIDs where !albumsThatIgnoreStills.contains(albumID) {
@@ -124,18 +168,25 @@ final class FakePhotoLibrary: PhotoLibrary {
             members[albumID]!.insert(id, at: position ?? members[albumID]!.count)
         }
         afterCreatingStill(id)
+        await pass(.afterSavingStill)
+        if reportsErrorAfterCreatingStillOf.contains(originalID) { throw FakeError() }
         return id
     }
 
     func setDate(_ date: Date, ofPhoto photoID: String) async throws {
         if failsToSetDate { throw FakeError() }
+        await pass(.beforeSettingDate)
         photos[photoID]!.details.date = date
+        await pass(.afterSettingDate)
     }
 
     func deletePhotos(_ photoIDs: [String]) async throws {
         deletionRequests.append(photoIDs)
+        await duringDeletion()
         if let deletionError { throw deletionError }
+        await pass(.beforeDeleting)
         photoIDs.filter { !ignoresDeletionOf.contains($0) }.forEach(remove)
+        await pass(.afterDeleting)
     }
 
     private func readable<T>(_ items: [T]) -> [T] { access == .full ? items : [] }
@@ -171,6 +222,36 @@ final class ScriptedTerminal: Terminal {
 /// Input ends once the answers run out.
 func run(_ library: FakePhotoLibrary, batchSize: Int = 50, answers: String...) async -> String {
     let terminal = ScriptedTerminal(answers: answers)
-    await RunEngine(library: library, terminal: terminal, batchSize: batchSize).run()
+    await engine(library, terminal, batchSize: batchSize).run()
     return terminal.output
+}
+
+/// Runs Hold Still until it ends or is killed at a `CrashPoint`. Returns whether it was killed.
+func runUntilKilled(_ library: FakePhotoLibrary, batchSize: Int = 50, answers: String...) async throws -> Bool {
+    let started = Started(engine: engine(library, ScriptedTerminal(answers: answers), batchSize: batchSize))
+    let wasKilled = await withCheckedContinuation { continuation in
+        library.onCrash = { continuation.resume(returning: true) }
+        Task {
+            await started.engine.run()
+            continuation.resume(returning: false)
+        }
+    }
+    library.crashAfter = [:]
+    // The system releases a killed app's locks, but the suspended run still holds its own.
+    let files = FileManager.default
+    if wasKilled, files.fileExists(atPath: library.journalFolder.path) {
+        let copy = library.journalFolder.deletingLastPathComponent().appending(path: "\(UUID())")
+        try files.copyItem(at: library.journalFolder, to: copy)
+        try files.removeItem(at: library.journalFolder)
+        try files.moveItem(at: copy, to: library.journalFolder)
+    }
+    return wasKilled
+}
+
+private struct Started: @unchecked Sendable {
+    let engine: RunEngine
+}
+
+private func engine(_ library: FakePhotoLibrary, _ terminal: ScriptedTerminal, batchSize: Int) -> RunEngine {
+    RunEngine(library: library, terminal: terminal, journalFolder: library.journalFolder, batchSize: batchSize)
 }

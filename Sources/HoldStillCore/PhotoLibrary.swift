@@ -126,11 +126,13 @@ public protocol PhotoLibrary {
     func imageData(ofPhoto photoID: Photo.ID) async throws -> Data
     /// Adds a photo made only from `imageData`, with the original's details and next to it in each album.
     /// The date comes from the image data itself, as Photos reads it.
+    /// Passes the still's identifier to `willCreate` before the still can exist. If that throws, no still is made.
     func createStill(
         ofPhoto originalID: Photo.ID,
         imageData: Data,
         details: PhotoDetails,
-        inAlbums albumIDs: [Album.ID]
+        inAlbums albumIDs: [Album.ID],
+        willCreate: @escaping (Photo.ID) throws -> Void
     ) async throws -> Photo.ID
     func setDate(_ date: Date, ofPhoto photoID: Photo.ID) async throws
     /// Makes one deletion request, which macOS asks the user to confirm.

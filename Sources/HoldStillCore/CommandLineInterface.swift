@@ -21,6 +21,7 @@ enum Ending {
     case nothingEligible
     case cancelled
     case iCloudLimitNotConfirmed
+    case journalUnusable(String)
     case finished(Summary)
 }
 
@@ -48,6 +49,26 @@ struct CommandLineInterface {
         return .cancelled
     }
 
+    func show(_ earlier: EarlierRuns) {
+        if !earlier.replaced.isEmpty {
+            show("""
+            From an earlier run, the originals of these photos are now gone. Check that you're happy with their \
+            stills before you empty Recently Deleted:
+            """)
+            earlier.replaced.forEach { show("  \(describe($0))") }
+        }
+        if earlier.bothMissing > 0 {
+            show("From an earlier run, both the original and the still of \(count(earlier.bothMissing, "photo")) are now gone.")
+        }
+        if !earlier.changed.isEmpty {
+            show("""
+            From an earlier run, these originals have changed and can't be converted now. Both the original \
+            and its new still are in Photos. Delete the one you don't want:
+            """)
+            earlier.changed.forEach { show("  \(describe($0))") }
+        }
+    }
+
     func showReadingPhotos() {
         show("\nReading photos...")
     }
@@ -57,6 +78,9 @@ struct CommandLineInterface {
         if preview.eligible.photoCount > 0 {
             show("Estimated savings: \(savings(preview.eligible))")
             show("Also in albums you didn't select: \(count(preview.alsoInOtherAlbums, "photo"))")
+        }
+        if preview.alreadyHaveStills > 0 {
+            show("Already have a new still: \(count(preview.alreadyHaveStills, "photo"))")
         }
         if !preview.skipped.isEmpty {
             show("Skipped:")
@@ -71,7 +95,7 @@ struct CommandLineInterface {
         show("""
 
         Before you continue:
-        - This early version can't resume an interrupted run. Use it only on disposable photos.
+        - This early version doesn't check that your disk has enough free space. Use it only on disposable photos.
         - Each Live Photo is replaced by a new still. "Date added" and the names on faces will be lost.
         - Titles may be lost.
         - With iCloud Photos, the originals are deleted from all your devices.
@@ -98,6 +122,16 @@ struct CommandLineInterface {
         return isYes(answer)
     }
 
+    func confirmRemakingStills(of photos: [PhotoName]) -> Bool {
+        show("\nHold Still started making stills of these photos earlier, but can't find them now:")
+        photos.forEach { show("  \(describe($0))") }
+        show("""
+        If you deleted them, or the run was interrupted, new ones can be made. First check that Photos doesn't \
+        have them, or you may end up with two.
+        """)
+        return isYes(ask("Make new stills? [y/N] ") ?? "")
+    }
+
     func showConverting(_ photo: PhotoName, position: Int, total: Int) {
         show("Converting \(position) of \(total): \(photo.filename ?? "unnamed photo")")
     }
@@ -111,6 +145,9 @@ struct CommandLineInterface {
     }
 
     private func show(_ summary: Summary) {
+        if case .notRecorded(let reason) = summary.deletionProblem {
+            show("\nHold Still stopped early. \(reason)")
+        }
         show("""
 
         Summary
@@ -142,11 +179,14 @@ struct CommandLineInterface {
                 show("  \(describe(photo))")
             }
         }
-        if !summary.awaitingDeletion.isEmpty || summary.failed.contains(where: \.hasStill) {
+        if !summary.awaitingDeletion.isEmpty {
+            show("\nTo finish, run Hold Still again and choose the same albums.")
+        }
+        if summary.failed.contains(where: \.hasStill) {
             show("""
 
-            Before converting those photos again, delete their new stills. Otherwise Hold Still will make \
-            second ones.
+            Hold Still keeps using the still it already made of a photo. If that still is wrong, delete it and \
+            run Hold Still again to make a new one.
             """)
         }
         if !summary.reorderedAlbums.isEmpty {
@@ -183,6 +223,8 @@ struct CommandLineInterface {
             Nothing was changed. Over the limit, deleted photos can't be recovered from Recently Deleted.
             Check your storage in System Settings > your name > iCloud, then run Hold Still again.
             """)
+        case .journalUnusable(let reason):
+            show("Nothing was changed. \(reason)")
         case .finished(let summary):
             show(summary)
         }
@@ -204,12 +246,14 @@ struct CommandLineInterface {
         case .albumsUnreadable: "Its albums couldn't be read."
         case .stillNotCreated(let reason): "The still couldn't be created. \(reason)"
         case .notVerified(let problem): describe(problem)
+        case .stillGone: "Its new still is no longer in Photos, and you chose not to make another."
+        case .notRecorded: "Hold Still couldn't save its progress."
         }
     }
 
     private func describe(_ problem: VerificationProblem) -> String {
         switch problem {
-        case .originalChanged: "The original was changed or removed during the run."
+        case .originalChanged: "The original was changed or removed."
         case .originalUnreadable: "The original couldn't be read for checking."
         case .stillMissing: "The still couldn't be found."
         case .stillNotPlain: "The still isn't a plain photo without video."
@@ -224,6 +268,7 @@ struct CommandLineInterface {
         switch problem {
         case .cancelled: "The deletion was cancelled."
         case .failed(let reason): "Photos couldn't delete the originals. \(reason)"
+        case .notRecorded: "Hold Still stopped before deleting these originals."
         case .incomplete, nil: "Photos didn't delete these originals."
         }
     }
@@ -284,6 +329,7 @@ struct CommandLineInterface {
         case .onlyInICloud: "Stored only in iCloud"
         case .notDeletable: "Photos doesn't allow deleting"
         case .unsupported: "Format that can't be converted and checked safely"
+        case .recovered: "Recovered after Hold Still replaced it"
         }
     }
 

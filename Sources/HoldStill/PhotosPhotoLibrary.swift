@@ -79,7 +79,8 @@ struct PhotosPhotoLibrary: PhotoLibrary {
         ofPhoto originalID: Photo.ID,
         imageData: Data,
         details: PhotoDetails,
-        inAlbums albumIDs: [Album.ID]
+        inAlbums albumIDs: [Album.ID],
+        willCreate: @escaping (Photo.ID) throws -> Void
     ) async throws -> Photo.ID {
         guard let original = asset(originalID), let resource = imageResource(of: original) else {
             throw LibraryFailure.photoNotFound
@@ -92,8 +93,21 @@ struct PhotosPhotoLibrary: PhotoLibrary {
         }
         let contentType = resource.contentType
         var stillID: String?
-        try PHPhotoLibrary.shared().performChangesAndWait {
+        var refusal: (any Error)?
+        let changes = {
             let request = PHAssetCreationRequest.forAsset()
+            // Until this block returns, Photos can't create anything. Without a resource, it refuses to.
+            guard let placeholder = request.placeholderForCreatedAsset else {
+                refusal = LibraryFailure.stillNotIdentified
+                return
+            }
+            do {
+                try willCreate(placeholder.localIdentifier)
+            } catch {
+                refusal = error
+                return
+            }
+            stillID = placeholder.localIdentifier
             let options = PHAssetResourceCreationOptions()
             options.originalFilename = details.filename
             options.contentType = contentType
@@ -104,11 +118,14 @@ struct PhotosPhotoLibrary: PhotoLibrary {
             request.caption = details.caption
             details.keywords.forEach(request.addKeyword)
             request.rating = original.rating
-            guard let placeholder = request.placeholderForCreatedAsset else { return }
-            stillID = placeholder.localIdentifier
             albums.forEach { add(placeholder, nextTo: original, in: $0) }
         }
-        guard let stillID else { throw LibraryFailure.stillNotIdentified }
+        do {
+            try PHPhotoLibrary.shared().performChangesAndWait(changes)
+        } catch {
+            throw refusal ?? error
+        }
+        guard let stillID else { throw refusal ?? LibraryFailure.stillNotIdentified }
         return stillID
     }
 

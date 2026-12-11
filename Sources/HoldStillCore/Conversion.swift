@@ -11,11 +11,19 @@ enum ConversionFailure: Error {
     case albumsUnreadable
     case stillNotCreated(String)
     case notVerified(VerificationProblem)
+    /// Hold Still made a still earlier, but it's gone and the user didn't want another.
+    case stillGone
+    case notRecorded
 }
 
 struct PhotoName {
     let filename: String?
     let date: Date?
+
+    init(_ details: PhotoDetails?) {
+        filename = details?.filename
+        date = details?.date
+    }
 }
 
 struct FailedPhoto {
@@ -30,6 +38,8 @@ enum DeletionProblem {
     case failed(String)
     /// Photos reported success, but originals remain.
     case incomplete
+    /// Hold Still's progress couldn't be saved.
+    case notRecorded(String)
 }
 
 struct Summary {
@@ -45,12 +55,22 @@ struct Summary {
 struct Conversion {
     private let library: any PhotoLibrary
     private let interface: CommandLineInterface
+    private let journal: Journal
+    private let remakingStillsOf: Set<Photo.ID>
     private let verifier: Verifier
     private var summary = Summary()
 
-    init(library: any PhotoLibrary, interface: CommandLineInterface) {
+    /// `remakingStillsOf` names the originals that the user wants another still of, because the earlier one is gone.
+    init(
+        library: any PhotoLibrary,
+        interface: CommandLineInterface,
+        journal: Journal,
+        remakingStillsOf: Set<Photo.ID>
+    ) {
         self.library = library
         self.interface = interface
+        self.journal = journal
+        self.remakingStillsOf = remakingStillsOf
         verifier = Verifier(library: library)
     }
 
@@ -60,14 +80,24 @@ struct Conversion {
         let name: PhotoName
     }
 
-    /// Stops after the first batch whose originals couldn't be deleted, so that no more stills pile up.
+    /// Stops after the first batch whose originals couldn't be deleted, so that no more stills pile up,
+    /// and as soon as progress can't be saved.
     mutating func run(_ photos: [SelectedPhoto], batchSize: Int) async -> Summary {
         for start in stride(from: 0, to: photos.count, by: batchSize) {
             let end = min(start + batchSize, photos.count)
             var pairs: [Pair] = []
             for position in start..<end {
-                if let pair = await convert(photos[position], position: position + 1, total: photos.count) {
-                    pairs.append(pair)
+                do {
+                    if let pair = try await convert(photos[position], position: position + 1, total: photos.count) {
+                        pairs.append(pair)
+                    }
+                } catch {
+                    let name = PhotoName(library.details(ofPhoto: photos[position].id))
+                    fail(name, .notRecorded, hasStill: existingStill(of: photos[position].id) != nil)
+                    summary.awaitingDeletion += pairs.map(\.name)
+                    summary.deletionProblem = .notRecorded(error.localizedDescription)
+                    summary.notStarted = photos.count - position - 1
+                    return summary
                 }
             }
             reportLostOrder(of: pairs)
@@ -80,13 +110,13 @@ struct Conversion {
         return summary
     }
 
-    private mutating func convert(_ photo: SelectedPhoto, position: Int, total: Int) async -> Pair? {
+    private mutating func convert(_ photo: SelectedPhoto, position: Int, total: Int) async throws -> Pair? {
         let details = library.details(ofPhoto: photo.id)
-        let name = PhotoName(filename: details?.filename, date: details?.date)
+        let name = PhotoName(details)
         interface.showConverting(name, position: position, total: total)
 
         guard let details, let current = library.photo(photo.id), current.isLive else {
-            fail(name, .notVerified(.originalChanged), hasStill: false)
+            fail(name, .notVerified(.originalChanged), hasStill: existingStill(of: photo.id) != nil)
             return nil
         }
         if let reason = skipReason(for: current) {
@@ -95,26 +125,56 @@ struct Conversion {
         }
         let albumIDs = verifier.regularAlbumIDs(of: photo.id)
         guard albumIDs.contains(photo.albumID) else {
-            fail(name, .albumsUnreadable, hasStill: false)
+            fail(name, .albumsUnreadable, hasStill: existingStill(of: photo.id) != nil)
             return nil
         }
-        guard let imageData = await imageData(of: photo, name: name) else { return nil }
-
         let stillID: Photo.ID
-        do {
-            stillID = try await library.createStill(
-                ofPhoto: photo.id, imageData: imageData, details: details, inAlbums: albumIDs.sorted()
-            )
-        } catch {
-            fail(name, .stillNotCreated(error.localizedDescription), hasStill: false)
-            return nil
+        if let existing = existingStill(of: photo.id) {
+            stillID = existing
+        } else {
+            if journal.entry(for: photo.id)?.stillID != nil, !remakingStillsOf.contains(photo.id) {
+                fail(name, .stillGone, hasStill: false)
+                return nil
+            }
+            guard let created = try await createStill(of: photo, name: name, details: details, inAlbums: albumIDs)
+            else { return nil }
+            stillID = created
         }
-        await matchDate(ofStill: stillID, to: details)
+        // After that, a different date means that the user changed it.
+        if journal.entry(for: photo.id)?.state == .stillCreated {
+            await matchDate(ofStill: stillID, to: details)
+        }
         if let problem = await verifier.problem(withStill: stillID, ofOriginal: photo.id) {
             fail(name, .notVerified(problem), hasStill: true)
             return nil
         }
+        try journal.record(.verified, photo.id)
         return Pair(originalID: photo.id, stillID: stillID, name: name)
+    }
+
+    private func existingStill(of originalID: Photo.ID) -> Photo.ID? {
+        guard let stillID = journal.entry(for: originalID)?.stillID, library.photo(stillID) != nil else { return nil }
+        return stillID
+    }
+
+    private mutating func createStill(
+        of photo: SelectedPhoto, name: PhotoName, details: PhotoDetails, inAlbums albumIDs: Set<Album.ID>
+    ) async throws -> Photo.ID? {
+        guard let imageData = await imageData(of: photo, name: name) else { return nil }
+        try journal.record(.planned, photo.id)
+        do {
+            return try await library.createStill(
+                ofPhoto: photo.id, imageData: imageData, details: details, inAlbums: albumIDs.sorted()
+            ) { [journal] stillID in
+                try journal.record(.stillCreated, photo.id, stillID: stillID)
+            }
+        } catch let error as JournalError {
+            throw error
+        } catch {
+            let stillID = existingStill(of: photo.id)
+            fail(name, .stillNotCreated(error.localizedDescription), hasStill: stillID != nil)
+            return nil
+        }
     }
 
     private func skipReason(for photo: Photo) -> SkipReason? {
@@ -180,11 +240,18 @@ struct Conversion {
         interface.showCheckingBeforeDeletion(pairs.count)
         var verified: [Pair] = []
         for pair in pairs {
-            if let problem = await verifier.problem(withStill: pair.stillID, ofOriginal: pair.originalID) {
+            if isReplaced(pair) {
+                // A delete prompt left open by an earlier run can still be confirmed.
+                recordDeletion(of: [pair])
+            } else if let problem = await verifier.problem(withStill: pair.stillID, ofOriginal: pair.originalID) {
                 fail(pair.name, .notVerified(problem), hasStill: true)
             } else {
                 verified.append(pair)
             }
+        }
+        if case .notRecorded = summary.deletionProblem {
+            summary.awaitingDeletion += verified.map(\.name)
+            return
         }
         guard !verified.isEmpty else { return }
 
@@ -198,10 +265,19 @@ struct Conversion {
             problem = .failed(error.localizedDescription)
         }
         let remaining = verified.filter { !isReplaced($0) }
-        summary.converted += verified.count - remaining.count
         summary.awaitingDeletion += remaining.map(\.name)
         if !remaining.isEmpty {
             summary.deletionProblem = problem ?? .incomplete
+        }
+        recordDeletion(of: verified.filter(isReplaced))
+    }
+
+    private mutating func recordDeletion(of pairs: [Pair]) {
+        summary.converted += pairs.count
+        do {
+            try pairs.forEach { try journal.record(.originalDeleted, $0.originalID) }
+        } catch {
+            summary.deletionProblem = .notRecorded(error.localizedDescription)
         }
     }
 

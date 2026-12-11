@@ -88,7 +88,7 @@ struct Mishap: CustomTestStringConvertible, Sendable {
         .late("original becomes unreadable", report: "The original couldn't be read for checking.") {
             $0.unreadable["bad"] = FakeError()
         },
-        .late("original edited", report: "The original was changed or removed during the run.") { library in
+        .late("original edited", report: "The original was changed or removed.") { library in
             library.change("bad") {
                 $0.photo = Photo(id: "bad", isLive: true, isEdited: true, effect: .none, isDeletable: true)
             }
@@ -139,7 +139,7 @@ struct Mishap: CustomTestStringConvertible, Sendable {
         let output = await run(library, answers: "1", "y", "y")
 
         #expect(output.contains("Its new still may also be in Photos."))
-        #expect(output.contains("delete their new stills"))
+        #expect(output.contains("run Hold Still again to make a new one"))
     }
 
     @Test(arguments: [TestImage.jpeg, TestImage.heicWithGainMap])

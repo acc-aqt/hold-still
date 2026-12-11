@@ -27,7 +27,7 @@ import Testing
         #expect(output.contains("Not started: 3\n"))
         #expect(output.contains("The deletion was cancelled."))
         #expect(output.contains("a.jpg"))
-        #expect(output.contains("delete their new stills"))
+        #expect(output.contains("run Hold Still again and choose the same albums"))
         #expect(!output.contains("Space returns"))
     }
 
