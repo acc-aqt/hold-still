@@ -55,6 +55,8 @@ struct Summary {
     /// Originals with stills from earlier runs that this run didn't get to.
     var notReached: [PhotoName] = []
     var notStarted = 0
+    /// Converted photos that freed no space, because Photos put the video back on their stills.
+    var stillsWithVideo: [PhotoName] = []
     var reorderedAlbums: [Album] = []
     var deletionProblem: DeletionProblem?
     /// The folder that originals were exported to.
@@ -74,6 +76,7 @@ struct Conversion {
     private let reader: ImageReader
     private let verifier: Verifier
     private var summary = Summary()
+    private var convertedStills: [(id: Photo.ID, name: PhotoName)] = []
 
     /// `remakingStillsOf` names the originals that the user wants another still of, because the earlier one is gone.
     /// Without an `exporter`, originals are deleted without an export.
@@ -111,11 +114,23 @@ struct Conversion {
         let downloadedData: Data?
     }
 
+    mutating func run(_ photos: [SelectedPhoto], needs: [Photo.ID: SpaceNeed], batchSize: Int) async -> Summary {
+        await convertInBatches(photos, needs: needs, batchSize: batchSize)
+        summary.stillsWithVideo = convertedStills
+            .filter { library.resources(ofPhoto: $0.id).contains(.liveVideo) }
+            .map(\.name)
+        return summary
+    }
+
     /// Stops after the first batch whose originals couldn't be deleted, so that no more stills pile up,
     /// and as soon as progress can't be saved or the export folder is gone.
     /// Each batch holds only as many photos as `needs` says will fit. A photo that turns out not to fit after all
     /// is left for another run.
-    mutating func run(_ photos: [SelectedPhoto], needs: [Photo.ID: SpaceNeed], batchSize: Int) async -> Summary {
+    private mutating func convertInBatches(
+        _ photos: [SelectedPhoto],
+        needs: [Photo.ID: SpaceNeed],
+        batchSize: Int
+    ) async {
         var pending = photos
         var shortDisks: Set<DiskRole> = []
         while !pending.isEmpty, summary.deletionProblem == nil, !isExportFolderLost() {
@@ -143,7 +158,7 @@ struct Conversion {
                     summary.awaitingDeletion += pairs.map(\.name)
                     summary.deletionProblem = .notRecorded(error.localizedDescription)
                     leaveForAnotherRun(pending)
-                    return summary
+                    return
                 }
             }
             reportLostOrder(of: pairs)
@@ -151,7 +166,6 @@ struct Conversion {
         }
         leaveForAnotherRun(pending)
         summary.shortages = space.describe(shortDisks)
-        return summary
     }
 
     private mutating func leaveForAnotherRun(_ photos: [SelectedPhoto]) {
@@ -254,7 +268,7 @@ struct Conversion {
         }
         do {
             return try await library.createStill(
-                ofPhoto: original.id, imageData: imageData, details: original.details,
+                ofPhoto: original.id, imageData: Picture.fileForStill(from: imageData), details: original.details,
                 inAlbums: original.albumIDs.sorted()
             ) { [journal] stillID in
                 try journal.record(.stillCreated, original.id, stillID: stillID)
@@ -377,6 +391,7 @@ struct Conversion {
     }
 
     private mutating func recordDeletion(of pairs: [Pair]) {
+        convertedStills += pairs.map { ($0.stillID, $0.name) }
         summary.converted += pairs.count
         do {
             try pairs.forEach { try journal.record(.originalDeleted, $0.originalID) }

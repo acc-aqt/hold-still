@@ -149,6 +149,7 @@ extension CommandLineInterface {
         showFailed(summary.failed)
         showAwaitingDeletion(summary.awaitingDeletion, because: explain(summary.deletionProblem))
         showAwaitingDeletion(summary.notReached, because: "Hold Still didn't get to these originals in this run.")
+        showStillsWithVideo(summary.stillsWithVideo)
         showNextSteps(summary)
         showResults(summary)
     }
@@ -201,6 +202,12 @@ extension CommandLineInterface {
     private func showAwaitingDeletion(_ photos: [PhotoName], because reason: String) {
         if photos.isEmpty { return }
         show("\nAwaiting deletion. \(reason) Both the original and its new still are in Photos:")
+        photos.forEach { show("  \(describe($0))") }
+    }
+
+    private func showStillsWithVideo(_ photos: [PhotoName]) {
+        if photos.isEmpty { return }
+        show("\nPhotos put the video back on these stills, so converting them freed no space:")
         photos.forEach { show("  \(describe($0))") }
     }
 

@@ -31,9 +31,32 @@ import Testing
         _ = await run(library, answers: "1", "y", "y")
 
         let still = try #require(library.photos["still of a"])
-        #expect(still.imageData == TestImage.heicWithGainMap)
+        #expect(still.imageData.starts(with: TestImage.heicWithGainMap))
         #expect(still.resources == [.image])
         #expect(!still.photo.isLive)
+    }
+
+    @Test func usesTheOriginalFileForAJPEG() async throws {
+        library.addPhoto("a", imageData: TestImage.jpeg)
+        library.addAlbum("Trip", photos: ["a"])
+
+        _ = await run(library, answers: "1", "y", "y")
+
+        #expect(try #require(library.photos["still of a"]).imageData == TestImage.jpeg)
+    }
+
+    /// Photos shares the original's video with a new photo made from an identical HEIC file.
+    @Test func keepsPhotosFromGivingAHEICStillTheVideoBack() async {
+        library.addPhoto("a", imageData: TestImage.heicWithGainMap)
+        library.addAlbum("Trip", photos: ["a"])
+        library.alterStill = { still in
+            if still.imageData == TestImage.heicWithGainMap { still.resources = [.image, .liveVideo] }
+        }
+
+        let output = await run(library, answers: "1", "y", "y")
+
+        #expect(Set(library.photos.keys) == ["still of a"])
+        #expect(output.contains("Converted: 1\n"))
     }
 
     @Test func carriesOverMetadata() async throws {

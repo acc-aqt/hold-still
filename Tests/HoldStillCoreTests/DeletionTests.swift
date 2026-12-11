@@ -51,6 +51,27 @@ import Testing
         #expect(output[notReached.upperBound...].contains("  b.jpg"))
     }
 
+    @Test func namesStillsThatGotTheirVideoBack() async {
+        library.duringDeletion = { [library] in library.change("still of b") { $0.resources = [.image, .liveVideo] } }
+
+        let output = await run(library, answers: "1", "y", "y")
+
+        #expect(output.contains("Converted: 5\n"))
+        let warning = output.firstRange(of: "Photos put the video back on these stills")
+        guard let warning else {
+            Issue.record("The warning should be shown")
+            return
+        }
+        #expect(output[warning.upperBound...].contains("  b.jpg"))
+        #expect(!output[warning.upperBound...].contains("  a.jpg"))
+    }
+
+    @Test func doesNotWarnAboutVideosOtherwise() async {
+        let output = await run(library, answers: "1", "y", "y")
+
+        #expect(!output.contains("Photos put the video back"))
+    }
+
     /// The delete prompt of a killed run can be confirmed late.
     @Test func anOriginalDeletedMeanwhileIsNotAwaitingDeletion() async {
         library.deletionError = PhotoLibraryError.cancelled

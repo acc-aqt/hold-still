@@ -24,6 +24,17 @@ enum Picture {
         }
     }
 
+    /// Photos shares the original's video with a new photo made from an identical HEIC file, so a still needs a
+    /// different one. An empty "free" box at the end makes it different, and readers of the format ignore it.
+    static func fileForStill(from data: Data) -> Data {
+        guard let type = source(data).flatMap(CGImageSourceGetType),
+              [UTType.heic, .heif].map(\.identifier).contains(type as String)
+        else { return data }
+        let content = withUnsafeBytes(of: UUID().uuid) { Data($0) }
+        let size = withUnsafeBytes(of: UInt32(8 + content.count).bigEndian) { Data($0) }
+        return data + size + Data("free".utf8) + content
+    }
+
     static func filenameExtension(of data: Data) -> String {
         let type = source(data).flatMap(CGImageSourceGetType).flatMap { UTType($0 as String) }
         return type?.preferredFilenameExtension ?? "jpg"
