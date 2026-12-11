@@ -12,9 +12,16 @@ struct ExportFolder {
     let url: URL
     private let device: dev_t
 
-    /// Fails unless the folder exists and can be written to.
     init(typedPath: String) throws(ExportFolderProblem) {
-        let candidates = TypedPath.candidates(for: typedPath).filter { $0.hasPrefix("/") }
+        try self.init(anyOf: TypedPath.candidates(for: typedPath).filter { $0.hasPrefix("/") })
+    }
+
+    init(picked folder: URL) throws(ExportFolderProblem) {
+        try self.init(anyOf: [folder.path])
+    }
+
+    /// Fails unless the folder exists and can be written to.
+    private init(anyOf candidates: [String]) throws(ExportFolderProblem) {
         guard let last = candidates.last else { throw .notAFullPath }
         guard let path = candidates.first(where: { Self.device(ofFolder: $0) != nil }),
               let resolved = realpath(path, nil)

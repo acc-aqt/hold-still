@@ -20,6 +20,7 @@ enum ExportChoice {
 
 struct CommandLineInterface {
     let terminal: any Terminal
+    let folderPicker: any FolderPicker
 
     func chooseAlbums(from albums: [Album]) -> AlbumChoice {
         let titleCounts = Dictionary(albums.map { ($0.title, 1) }, uniquingKeysWith: +)
@@ -47,26 +48,28 @@ struct CommandLineInterface {
         return isYes(answer)
     }
 
-    func askWhetherToExport() -> ExportChoice {
+    func askWhetherToExport() async -> ExportChoice {
         show("""
 
         If your iCloud storage is over its limit, originals are deleted for good at once, without going to \
         Recently Deleted. If you don't use iCloud Photos, answer yes.
         """)
         guard let answer = ask("Are you under your iCloud storage limit? [yes/no/unsure] ") else { return .cancelled }
-        return isYes(answer) ? .notNeeded : askForExportFolder()
+        return isYes(answer) ? .notNeeded : await askForExportFolder()
     }
 
-    private func askForExportFolder() -> ExportChoice {
+    private func askForExportFolder() async -> ExportChoice {
         show("""
 
         To continue, choose a folder to export the originals to. Each image and video is copied there and checked \
         before its original is deleted. Videos stored only in iCloud are downloaded first.
         """)
-        while let path = ask("Export folder (type its full path or drag it here, or press Return to cancel): ") {
-            if path.allSatisfy(\.isWhitespace) { break }
+        while let answer = ask(
+            "Export folder (press Return to choose it in Finder, type or drag in its path, or type \"cancel\"): "
+        ) {
+            if answer.trimmingCharacters(in: .whitespaces).lowercased() == "cancel" { break }
             do {
-                let folder = try ExportFolder(typedPath: path)
+                guard let folder = try await exportFolder(for: answer) else { continue }
                 show("Originals will be exported to: \(folder.url.path)")
                 return .to(folder)
             } catch {
@@ -74,6 +77,13 @@ struct CommandLineInterface {
             }
         }
         return .cancelled
+    }
+
+    /// Returns nil if the user closes the folder picker without choosing.
+    private func exportFolder(for answer: String) async throws(ExportFolderProblem) -> ExportFolder? {
+        guard answer.allSatisfy(\.isWhitespace) else { return try ExportFolder(typedPath: answer) }
+        guard let url = await folderPicker.pickFolder() else { return nil }
+        return try ExportFolder(picked: url)
     }
 
     private func describe(_ problem: ExportFolderProblem) -> String {

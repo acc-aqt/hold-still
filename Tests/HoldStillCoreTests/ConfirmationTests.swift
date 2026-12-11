@@ -43,7 +43,7 @@ import Testing
 
     @Test(arguments: ["n", "no", "unsure", "", "maybe"])
     func notBeingSurelyUnderTheICloudLimitRequiresAnExportFolder(answer: String) async {
-        let output = await run(library, answers: "1", "y", answer, "")
+        let output = await run(library, answers: "1", "y", answer, "cancel")
 
         #expect(output.contains("Are you under your iCloud storage limit?"))
         #expect(output.contains("Export folder"))

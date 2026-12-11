@@ -255,7 +255,54 @@ import Testing
         #expect(library.exportedFiles["a/a.jpg"] == TestImage.jpeg)
     }
 
-    @Test func cancellingChangesNothing() async {
+    @Test func pressingReturnOpensTheFolderPicker() async {
+        library.folderPicker.picks = [library.exportFolder]
+
+        _ = await run(library, answers: "1", "y", "no", "")
+
+        #expect(library.exportedFiles["a/a.jpg"] == TestImage.jpeg)
+    }
+
+    @Test(arguments: ["Bob's \"photos\"", #"a\b"#, "'quoted'", " spaces "])
+    func acceptsAPickedFolderWithSpecialCharacters(name: String) async throws {
+        let folder = library.exportFolder.appending(path: name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        library.folderPicker.picks = [folder]
+
+        _ = await run(library, answers: "1", "y", "no", "")
+
+        #expect(library.exportedFiles["\(name)/a/a.jpg"] == TestImage.jpeg)
+    }
+
+    @Test func asksAgainWhenThePickedFolderCannotBeUsed() async throws {
+        let photos = library.exportFolder.appending(path: "Test.photoslibrary")
+        try FileManager.default.createDirectory(at: photos, withIntermediateDirectories: false)
+        library.folderPicker.picks = [photos, library.exportFolder]
+
+        let output = await run(library, answers: "1", "y", "no", "", "")
+
+        #expect(output.contains("That folder is inside a Photos library."))
+        #expect(library.exportedFiles["a/a.jpg"] == TestImage.jpeg)
+    }
+
+    @Test func closingThePickerAsksAgain() async {
+        library.folderPicker.picks = [nil]
+
+        _ = await run(library, answers: "1", "y", "no", "", library.exportFolder.path)
+
+        #expect(library.exportedFiles["a/a.jpg"] == TestImage.jpeg)
+    }
+
+    @Test(arguments: ["cancel", " Cancel "])
+    func typingCancelChangesNothing(answer: String) async {
+        let output = await run(library, answers: "1", "y", "no", answer, library.exportFolder.path)
+
+        #expect(output.contains("Cancelled. Nothing was changed."))
+        #expect(Set(library.photos.keys) == ["a"])
+        #expect(library.exportedFiles.isEmpty)
+    }
+
+    @Test func endOfInputChangesNothing() async {
         let output = await run(library, answers: "1", "y", "no", "/missing")
 
         #expect(output.contains("Cancelled. Nothing was changed."))

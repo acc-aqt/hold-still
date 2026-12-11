@@ -74,6 +74,7 @@ final class FakePhotoLibrary: PhotoLibrary {
     /// Called when Hold Still is killed.
     var onCrash: () -> Void = {}
     let disks = FakeDisks()
+    let folderPicker = FakeFolderPicker()
     let journalFolder = FileManager.default.temporaryDirectory.appending(path: "hold-still-tests/\(UUID())/Journal")
     let exportFolder = URL(filePath: realpath(FileManager.default.temporaryDirectory.path, nil).map { String(cString: $0) }!)
         .appending(path: "hold-still-tests/\(UUID())/Export folder")
@@ -314,6 +315,13 @@ final class FakeDisks: Disks {
     }
 }
 
+/// Picks the given folders in order, then cancels.
+final class FakeFolderPicker: FolderPicker {
+    var picks: [URL?] = []
+
+    func pickFolder() async -> URL? { picks.isEmpty ? nil : picks.removeFirst() }
+}
+
 extension PhotoDetails {
     static func plain(filename: String) -> PhotoDetails {
         PhotoDetails(
@@ -377,7 +385,7 @@ private struct Started: @unchecked Sendable {
 private func engine(_ library: FakePhotoLibrary, _ terminal: ScriptedTerminal, batchSize: Int) -> RunEngine {
     library.disks.spaceUsedByExports = { [unowned library] in library.spaceUsedByExports }
     return RunEngine(
-        library: library, terminal: terminal, disks: library.disks,
+        library: library, terminal: terminal, disks: library.disks, folderPicker: library.folderPicker,
         journalFolder: library.journalFolder, batchSize: batchSize
     )
 }

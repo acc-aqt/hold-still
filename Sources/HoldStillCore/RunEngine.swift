@@ -12,6 +12,7 @@ public struct RunEngine {
         library: any PhotoLibrary,
         terminal: any Terminal,
         disks: any Disks,
+        folderPicker: any FolderPicker,
         journalFolder: URL,
         batchSize: Int = 50
     ) {
@@ -19,7 +20,7 @@ public struct RunEngine {
         self.disks = disks
         self.journalFolder = journalFolder
         self.batchSize = batchSize
-        interface = CommandLineInterface(terminal: terminal)
+        interface = CommandLineInterface(terminal: terminal, folderPicker: folderPicker)
     }
 
     public func run() async {
@@ -70,16 +71,16 @@ public struct RunEngine {
             return .nothingEligible
         }
         interface.showWarnings()
-        guard interface.confirm(), let choices = askForChoices(preview.photosToConvert, journal) else {
+        guard interface.confirm(), let choices = await askForChoices(preview.photosToConvert, journal) else {
             return .cancelled
         }
         return await convert(preview, choices, journal)
     }
 
     /// Returns nil if the user cancels.
-    private func askForChoices(_ photos: [SelectedPhoto], _ journal: Journal) -> Choices? {
+    private func askForChoices(_ photos: [SelectedPhoto], _ journal: Journal) async -> Choices? {
         let exporter: Exporter?
-        switch interface.askWhetherToExport() {
+        switch await interface.askWhetherToExport() {
         case .notNeeded: exporter = nil
         case .to(let folder):
             exporter = Exporter(folder: folder, library: library, interface: interface, journal: journal)

@@ -17,6 +17,7 @@ Task.detached {
         library: PhotosPhotoLibrary(),
         terminal: StandardTerminal(),
         disks: MacDisks(),
+        folderPicker: MacFolderPicker(),
         journalFolder: .applicationSupportDirectory.appending(path: "Hold Still/Journal")
     ).run()
     exit(0)
