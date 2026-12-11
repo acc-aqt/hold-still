@@ -1,0 +1,42 @@
+enum SkipReason: CaseIterable {
+    case edited
+    case loop
+    case bounce
+    case longExposure
+    case unknownEffect
+
+    /// The effect comes first because Photos also reports photos with an effect as edited.
+    init?(for photo: Photo) {
+        switch photo.effect {
+        case .loop: self = .loop
+        case .bounce: self = .bounce
+        case .longExposure: self = .longExposure
+        case .unknown: self = .unknownEffect
+        case .none:
+            guard photo.isEdited else { return nil }
+            self = .edited
+        }
+    }
+}
+
+/// The video space used by a group of photos.
+struct SpaceEstimate {
+    var photoCount = 0
+    var unknownCount = 0
+    var knownBytes: Int64 = 0
+
+    mutating func add(_ size: Int64?) {
+        photoCount += 1
+        if let size {
+            knownBytes += size
+        } else {
+            unknownCount += 1
+        }
+    }
+}
+
+struct Preview {
+    var eligible = SpaceEstimate()
+    var alsoInOtherAlbums = 0
+    var skipped: [SkipReason: SpaceEstimate] = [:]
+}
