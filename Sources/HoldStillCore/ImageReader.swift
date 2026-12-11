@@ -8,6 +8,7 @@ struct ReadImage {
 /// Reads image data from Photos, downloading it from iCloud when it isn't on this Mac.
 struct ImageReader {
     let library: any PhotoLibrary
+    let interface: CommandLineInterface
 
     /// Photos may not keep what it downloads, so `downloadedEarlier` avoids downloading the same data again.
     func read(_ photoID: Photo.ID, downloadedEarlier: Data? = nil) async throws(ConversionFailure) -> ReadImage {
@@ -24,10 +25,22 @@ struct ImageReader {
     }
 
     private func download(_ photoID: Photo.ID) async throws(ConversionFailure) -> Data {
+        var shownPercent = 0
+        interface.showDownloading(percent: shownPercent)
+        defer { interface.showDownloadEnded() }
         do {
             for try await event in library.downloadImageData(ofPhoto: photoID) {
-                if case .finished(let data) = event {
+                switch event {
+                case .finished(let data):
                     return data
+                case .progress(let fraction) where fraction.isFinite:
+                    let percent = Int(min(max(fraction, 0), 1) * 100)
+                    if percent != shownPercent {
+                        shownPercent = percent
+                        interface.showDownloading(percent: percent)
+                    }
+                case .progress:
+                    break
                 }
             }
         } catch PhotoLibraryError.networkError {

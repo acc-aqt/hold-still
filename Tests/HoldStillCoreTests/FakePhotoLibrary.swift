@@ -24,6 +24,7 @@ final class FakePhotoLibrary: PhotoLibrary {
     /// Photos whose image data isn't on this Mac. Downloading doesn't change that, because Photos may not keep the data.
     var onlyInICloud: Set<String> = []
     var failedDownloads: [String: any Error] = [:]
+    var downloadProgress: [Double] = [1]
     private(set) var downloads: [String] = []
     var failsToCreateStillOf: Set<String> = []
     var photosWithUnreportedAlbums: Set<String> = []
@@ -117,11 +118,10 @@ final class FakePhotoLibrary: PhotoLibrary {
     func downloadImageData(ofPhoto photoID: String) -> AsyncThrowingStream<DownloadEvent, any Error> {
         downloads.append(photoID)
         return AsyncThrowingStream { continuation in
-            continuation.yield(.progress(0.5))
+            downloadProgress.forEach { continuation.yield(.progress($0)) }
             if let error = failedDownloads[photoID] {
                 continuation.finish(throwing: error)
             } else {
-                continuation.yield(.progress(1))
                 continuation.yield(.finished(photos[photoID]!.imageData))
                 continuation.finish()
             }

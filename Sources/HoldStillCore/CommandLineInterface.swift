@@ -102,6 +102,15 @@ struct CommandLineInterface {
         show("Converting \(position) of \(total): \(photo.filename ?? "unnamed photo")")
     }
 
+    /// Replaces the percentage shown before on the same line.
+    func showDownloading(percent: Int) {
+        terminal.write("\r  Downloading from iCloud: \(percent)%")
+    }
+
+    func showDownloadEnded() {
+        terminal.write("\n")
+    }
+
     func showCheckingBeforeDeletion(_ stillCount: Int) {
         show("\nChecking \(count(stillCount, "still")) again before deleting...")
     }

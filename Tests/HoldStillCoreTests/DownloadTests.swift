@@ -74,4 +74,26 @@ import Testing
         #expect(output.contains("The original couldn't be downloaded from iCloud. Check your internet connection."))
         #expect(output.contains("Failed: 2\n"))
     }
+
+    @Test func showsDownloadProgress() async {
+        library.downloadProgress = [0.5, 0.501, 1, .nan, 7]
+
+        let output = await run(library, answers: "1", "y", "y")
+
+        #expect(output.contains("""
+        Converting 1 of 2: a.jpg
+        \r  Downloading from iCloud: 0%\r  Downloading from iCloud: 50%\r  Downloading from iCloud: 100%
+        Converting 2 of 2: b.jpg
+
+        """))
+    }
+
+    @Test func endsTheProgressLineWhenADownloadFails() async {
+        library.failedDownloads["a"] = FakeError()
+        library.downloadProgress = [0.5]
+
+        let output = await run(library, answers: "1", "y", "y")
+
+        #expect(output.contains("Downloading from iCloud: 50%\nConverting 2 of 2"))
+    }
 }

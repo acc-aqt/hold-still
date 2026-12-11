@@ -54,7 +54,7 @@ struct Conversion {
     init(library: any PhotoLibrary, interface: CommandLineInterface) {
         self.library = library
         self.interface = interface
-        reader = ImageReader(library: library)
+        reader = ImageReader(library: library, interface: interface)
         verifier = Verifier(library: library, reader: reader)
     }
 
