@@ -5,7 +5,7 @@ Hold Still frees space by replacing the Live Photos in albums you choose with st
 Photos can't remove a Live Photo's video, so Hold Still makes a new photo from its image, checks it, then deletes the original.
 
 > [!WARNING]
-> Hold Still deletes photos and hasn't been fully tested. Use it only on photos you can afford to lose.
+> Hold Still deletes photos and hasn't been fully tested. I recommend, to initially test it on a set of photos you can afford to lose.
 
 ## Before you start
 
