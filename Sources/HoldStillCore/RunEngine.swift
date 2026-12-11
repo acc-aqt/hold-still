@@ -56,6 +56,12 @@ public struct RunEngine {
         }
     }
 
+    private struct Choices {
+        let exporter: Exporter?
+        let libraryDisk: Disk
+        let remakingStillsOf: Set<Photo.ID>
+    }
+
     private func replacePhotos(in selected: [Album], _ journal: Journal) async -> Ending {
         interface.showReadingPhotos()
         let preview = await makePreview(of: selected, journal)
@@ -64,33 +70,32 @@ public struct RunEngine {
             return .nothingEligible
         }
         interface.showWarnings()
-        guard interface.confirm() else { return .cancelled }
+        guard interface.confirm(), let choices = askForChoices(preview.photosToConvert, journal) else {
+            return .cancelled
+        }
+        return await convert(preview, choices, journal)
+    }
+
+    /// Returns nil if the user cancels.
+    private func askForChoices(_ photos: [SelectedPhoto], _ journal: Journal) -> Choices? {
         let exporter: Exporter?
         switch interface.askWhetherToExport() {
         case .notNeeded: exporter = nil
         case .to(let folder):
             exporter = Exporter(folder: folder, library: library, interface: interface, journal: journal)
-        case .cancelled: return .cancelled
+        case .cancelled: return nil
         }
-        guard let libraryDisk = chooseLibraryDisk() else { return .cancelled }
-
-        let lost = photosWithLostStills(preview.photosToConvert, journal)
+        guard let libraryDisk = chooseLibraryDisk() else { return nil }
+        let lost = photosWithLostStills(photos, journal)
         let mayRemake = !lost.isEmpty && interface.confirmRemakingStills(of: lost.map(name))
+        return Choices(exporter: exporter, libraryDisk: libraryDisk, remakingStillsOf: mayRemake ? Set(lost) : [])
+    }
 
+    private func convert(_ preview: Preview, _ choices: Choices, _ journal: Journal) async -> Ending {
         let photos = preview.photosToConvert
-        let space = SpaceGuard(
-            library: library,
-            journal: journal,
-            exporter: exporter,
-            disks: disks,
-            libraryDisk: libraryDisk,
-            exportDisk: exporter.map { disks.disk(holding: $0.folder.url) }
-        )
+        let space = makeSpaceGuard(choices, journal)
         interface.showCheckingSpace()
-        var needs: [Photo.ID: SpaceNeed] = [:]
-        for photo in photos {
-            needs[photo.id] = await space.need(for: photo.id)
-        }
+        let needs = await needs(of: photos, space)
         let (fitting, short) = space.fitting(photos, needs: needs, limit: photos.count)
         if fitting.isEmpty {
             return .notEnoughSpace(space.describe(short))
@@ -103,8 +108,8 @@ public struct RunEngine {
             library: library,
             interface: interface,
             journal: journal,
-            remakingStillsOf: mayRemake ? Set(lost) : [],
-            exporter: exporter,
+            remakingStillsOf: choices.remakingStillsOf,
+            exporter: choices.exporter,
             space: space
         )
         var summary = await conversion.run(photos, needs: needs, batchSize: batchSize)
@@ -112,6 +117,25 @@ public struct RunEngine {
             summary.skipped[reason, default: 0] += skipped.photoCount
         }
         return .finished(summary)
+    }
+
+    private func makeSpaceGuard(_ choices: Choices, _ journal: Journal) -> SpaceGuard {
+        SpaceGuard(
+            library: library,
+            journal: journal,
+            exporter: choices.exporter,
+            disks: disks,
+            libraryDisk: choices.libraryDisk,
+            exportDisk: choices.exporter.map { disks.disk(holding: $0.folder.url) }
+        )
+    }
+
+    private func needs(of photos: [SelectedPhoto], _ space: SpaceGuard) async -> [Photo.ID: SpaceNeed] {
+        var needs: [Photo.ID: SpaceNeed] = [:]
+        for photo in photos {
+            needs[photo.id] = await space.need(for: photo.id)
+        }
+        return needs
     }
 
     private func chooseLibraryDisk() -> Disk? {

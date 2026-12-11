@@ -254,6 +254,17 @@ struct CommandLineInterface {
     }
 
     private func show(_ summary: Summary) {
+        showEarlyStop(summary)
+        showCounts(summary)
+        showSkipped(summary.skipped)
+        showFailed(summary.failed)
+        showAwaitingDeletion(summary.awaitingDeletion, because: explain(summary.deletionProblem))
+        showAwaitingDeletion(summary.notReached, because: "Hold Still didn't get to these originals in this run.")
+        showNextSteps(summary)
+        showResults(summary)
+    }
+
+    private func showEarlyStop(_ summary: Summary) {
         if case .notRecorded(let reason) = summary.deletionProblem {
             show("\nHold Still stopped early. \(reason)")
         }
@@ -264,6 +275,9 @@ struct CommandLineInterface {
             Then run Hold Still again and choose the same albums.
             """)
         }
+    }
+
+    private func showCounts(_ summary: Summary) {
         show("""
 
         Summary
@@ -275,22 +289,33 @@ struct CommandLineInterface {
         if summary.notStarted > 0 {
             show("  Not started: \(summary.notStarted)")
         }
-        if !summary.skipped.isEmpty {
-            show("\nSkipped:")
-            for reason in SkipReason.allCases {
-                guard let skipped = summary.skipped[reason] else { continue }
-                show("  \(name(of: reason)): \(count(skipped, "photo"))")
-            }
+    }
+
+    private func showSkipped(_ skipped: [SkipReason: Int]) {
+        if skipped.isEmpty { return }
+        show("\nSkipped:")
+        for reason in SkipReason.allCases {
+            guard let photoCount = skipped[reason] else { continue }
+            show("  \(name(of: reason)): \(count(photoCount, "photo"))")
         }
-        if !summary.failed.isEmpty {
-            show("\nFailed. Hold Still didn't delete these originals:")
-            for photo in summary.failed {
-                let extra = photo.hasStill ? " Its new still may also be in Photos." : ""
-                show("  \(describe(photo.name)): \(describe(photo.failure))\(extra)")
-            }
+    }
+
+    private func showFailed(_ failed: [FailedPhoto]) {
+        if failed.isEmpty { return }
+        show("\nFailed. Hold Still didn't delete these originals:")
+        for photo in failed {
+            let extra = photo.hasStill ? " Its new still may also be in Photos." : ""
+            show("  \(describe(photo.name)): \(describe(photo.failure))\(extra)")
         }
-        showAwaitingDeletion(summary.awaitingDeletion, because: explain(summary.deletionProblem))
-        showAwaitingDeletion(summary.notReached, because: "Hold Still didn't get to these originals in this run.")
+    }
+
+    private func showAwaitingDeletion(_ photos: [PhotoName], because reason: String) {
+        if photos.isEmpty { return }
+        show("\nAwaiting deletion. \(reason) Both the original and its new still are in Photos:")
+        photos.forEach { show("  \(describe($0))") }
+    }
+
+    private func showNextSteps(_ summary: Summary) {
         if !summary.awaitingDeletion.isEmpty || !summary.notReached.isEmpty {
             show("\nTo finish, run Hold Still again and choose the same albums.")
         }
@@ -301,6 +326,9 @@ struct CommandLineInterface {
             run Hold Still again to make a new one.
             """)
         }
+    }
+
+    private func showResults(_ summary: Summary) {
         if let folder = summary.exportFolder {
             show("\nExported originals are in: \(folder.path)")
         }
@@ -318,12 +346,6 @@ struct CommandLineInterface {
             emptying it ends your chance to recover the originals.
             """)
         }
-    }
-
-    private func showAwaitingDeletion(_ photos: [PhotoName], because reason: String) {
-        if photos.isEmpty { return }
-        show("\nAwaiting deletion. \(reason) Both the original and its new still are in Photos:")
-        photos.forEach { show("  \(describe($0))") }
     }
 
     func show(_ ending: Ending) {

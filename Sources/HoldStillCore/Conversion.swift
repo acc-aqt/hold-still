@@ -95,6 +95,14 @@ struct Conversion {
         verifier = Verifier(library: library, reader: reader)
     }
 
+    private struct Original {
+        let id: Photo.ID
+        let name: PhotoName
+        let details: PhotoDetails
+        let albumIDs: Set<Album.ID>
+        let existingStillID: Photo.ID?
+    }
+
     private struct Pair {
         let originalID: Photo.ID
         let stillID: Photo.ID
@@ -165,11 +173,21 @@ struct Conversion {
 
     private mutating func convert(_ photo: SelectedPhoto, position: Int, total: Int) async throws -> Pair? {
         let details = library.details(ofPhoto: photo.id)
-        let name = PhotoName(details)
-        interface.showConverting(name, position: position, total: total)
+        interface.showConverting(PhotoName(details), position: position, total: total)
 
+        guard let original = checkOriginal(photo, details),
+              let image = await readImage(of: original),
+              try await exportIfRequired(original, imageData: image.data),
+              let stillID = try await findOrCreateStill(of: original, imageData: image.data)
+        else { return nil }
+        return try await verify(stillID, of: original, image)
+    }
+
+    private mutating func checkOriginal(_ photo: SelectedPhoto, _ details: PhotoDetails?) -> Original? {
+        let name = PhotoName(details)
+        let stillID = existingStill(of: photo.id)
         guard let details, let current = library.photo(photo.id), current.isLive else {
-            fail(name, .notVerified(.originalChanged), hasStill: existingStill(of: photo.id) != nil)
+            fail(name, .notVerified(.originalChanged), hasStill: stillID != nil)
             return nil
         }
         if let reason = SkipReason(for: current, in: library) {
@@ -178,98 +196,96 @@ struct Conversion {
         }
         let albumIDs = verifier.regularAlbumIDs(of: photo.id)
         guard albumIDs.contains(photo.albumID) else {
-            fail(name, .albumsUnreadable, hasStill: existingStill(of: photo.id) != nil)
+            fail(name, .albumsUnreadable, hasStill: stillID != nil)
             return nil
         }
-        let existing = existingStill(of: photo.id)
-        if existing == nil, journal.entry(for: photo.id)?.stillID != nil, !remakingStillsOf.contains(photo.id) {
+        if stillID == nil, journal.entry(for: photo.id)?.stillID != nil, !remakingStillsOf.contains(photo.id) {
             fail(name, .stillGone, hasStill: false)
             return nil
         }
-        guard let image = await image(of: photo, name: name) else { return nil }
-        let downloadedData = image.wasDownloaded ? image.data : nil
-
-        if let exporter {
-            do {
-                if !(await exporter.hasVerifiedExport(photo.id)) {
-                    var need = await space.needForExport(of: photo.id, imageData: image.data)
-                    if existing == nil {
-                        need = need + space.needForStill(of: photo.id, imageData: image.data)
-                    }
-                    try space.check(need)
-                    try await exporter.export(photo.id, filename: details.filename, imageData: image.data)
-                }
-                summary.exportFolder = exporter.folder.url
-            } catch let error as ConversionFailure {
-                fail(name, error, hasStill: existing != nil)
-                return nil
-            }
-        }
-
-        let stillID: Photo.ID
-        if let existing {
-            stillID = existing
-        } else {
-            try space.check(space.needForStill(of: photo.id, imageData: image.data))
-            guard let created = try await createStill(
-                of: photo, name: name, imageData: image.data, details: details, inAlbums: albumIDs
-            ) else { return nil }
-            stillID = created
-        }
-        // After that, a different date means that the user changed it.
-        if journal.entry(for: photo.id)?.state == .stillCreated {
-            await matchDate(ofStill: stillID, to: details)
-        }
-        if let problem = await verifier.problem(
-            withStill: stillID, ofOriginal: photo.id, downloadedData: downloadedData
-        ) {
-            fail(name, .notVerified(problem), hasStill: true)
-            return nil
-        }
-        try journal.record(.verified, photo.id)
-        return Pair(originalID: photo.id, stillID: stillID, name: name, downloadedData: downloadedData)
+        return Original(id: photo.id, name: name, details: details, albumIDs: albumIDs, existingStillID: stillID)
     }
 
-    private func existingStill(of originalID: Photo.ID) -> Photo.ID? {
-        journal.existingStill(of: originalID, in: library)
-    }
-
-    private mutating func createStill(
-        of photo: SelectedPhoto,
-        name: PhotoName,
-        imageData: Data,
-        details: PhotoDetails,
-        inAlbums albumIDs: Set<Album.ID>
-    ) async throws -> Photo.ID? {
-        if exporter == nil {
-            try journal.record(.planned, photo.id)
-        }
+    private mutating func readImage(of original: Original) async -> ReadImage? {
         do {
-            return try await library.createStill(
-                ofPhoto: photo.id, imageData: imageData, details: details, inAlbums: albumIDs.sorted()
-            ) { [journal] stillID in
-                try journal.record(.stillCreated, photo.id, stillID: stillID)
-            }
-        } catch let error as JournalError {
-            throw error
-        } catch {
-            let hasStill = existingStill(of: photo.id) != nil
-            fail(name, .stillNotCreated(error.localizedDescription), hasStill: hasStill)
-            return nil
-        }
-    }
-
-    private mutating func image(of photo: SelectedPhoto, name: PhotoName) async -> ReadImage? {
-        do {
-            let image = try await reader.read(photo.id)
+            let image = try await reader.read(original.id)
             if Picture.canCompare(image.data) {
                 return image
             }
             summary.skipped[.unsupported, default: 0] += 1
         } catch {
-            fail(name, error, hasStill: existingStill(of: photo.id) != nil)
+            fail(original.name, error, hasStill: existingStill(of: original.id) != nil)
         }
         return nil
+    }
+
+    /// Returns false if the original must be kept because its export failed.
+    private mutating func exportIfRequired(_ original: Original, imageData: Data) async throws -> Bool {
+        guard let exporter else { return true }
+        do {
+            if !(await exporter.hasVerifiedExport(original.id)) {
+                try space.check(await needForExport(of: original, imageData: imageData))
+                try await exporter.export(original.id, filename: original.details.filename, imageData: imageData)
+            }
+        } catch let error as ConversionFailure {
+            fail(original.name, error, hasStill: original.existingStillID != nil)
+            return false
+        }
+        summary.exportFolder = exporter.folder.url
+        return true
+    }
+
+    /// Includes the still that's made after the export.
+    private func needForExport(of original: Original, imageData: Data) async -> SpaceNeed {
+        let need = await space.needForExport(of: original.id, imageData: imageData)
+        if original.existingStillID != nil { return need }
+        return need + space.needForStill(of: original.id, imageData: imageData)
+    }
+
+    private mutating func findOrCreateStill(of original: Original, imageData: Data) async throws -> Photo.ID? {
+        if let existing = original.existingStillID { return existing }
+        try space.check(space.needForStill(of: original.id, imageData: imageData))
+        return try await createStill(of: original, imageData: imageData)
+    }
+
+    private mutating func createStill(of original: Original, imageData: Data) async throws -> Photo.ID? {
+        if exporter == nil {
+            try journal.record(.planned, original.id)
+        }
+        do {
+            return try await library.createStill(
+                ofPhoto: original.id, imageData: imageData, details: original.details,
+                inAlbums: original.albumIDs.sorted()
+            ) { [journal] stillID in
+                try journal.record(.stillCreated, original.id, stillID: stillID)
+            }
+        } catch let error as JournalError {
+            throw error
+        } catch {
+            let hasStill = existingStill(of: original.id) != nil
+            fail(original.name, .stillNotCreated(error.localizedDescription), hasStill: hasStill)
+            return nil
+        }
+    }
+
+    private mutating func verify(_ stillID: Photo.ID, of original: Original, _ image: ReadImage) async throws -> Pair? {
+        // After that, a different date means that the user changed it.
+        if journal.entry(for: original.id)?.state == .stillCreated {
+            await matchDate(ofStill: stillID, to: original.details)
+        }
+        let downloadedData = image.wasDownloaded ? image.data : nil
+        if let problem = await verifier.problem(
+            withStill: stillID, ofOriginal: original.id, downloadedData: downloadedData
+        ) {
+            fail(original.name, .notVerified(problem), hasStill: true)
+            return nil
+        }
+        try journal.record(.verified, original.id)
+        return Pair(originalID: original.id, stillID: stillID, name: original.name, downloadedData: downloadedData)
+    }
+
+    private func existingStill(of originalID: Photo.ID) -> Photo.ID? {
+        journal.existingStill(of: originalID, in: library)
     }
 
     /// Photos reads the date from the image data, which misses a date the user changed in Photos.
