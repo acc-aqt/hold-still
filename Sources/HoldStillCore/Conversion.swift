@@ -159,7 +159,7 @@ struct Conversion {
             fail(name, .notVerified(.originalChanged), hasStill: existingStill(of: photo.id) != nil)
             return nil
         }
-        if let reason = skipReason(for: current) {
+        if let reason = SkipReason(for: current, in: library) {
             summary.skipped[reason, default: 0] += 1
             return nil
         }
@@ -245,18 +245,6 @@ struct Conversion {
             fail(name, .stillNotCreated(error.localizedDescription), hasStill: hasStill)
             return nil
         }
-    }
-
-    private func skipReason(for photo: Photo) -> SkipReason? {
-        if let reason = SkipReason(for: photo) {
-            return reason
-        }
-        if !photo.isDeletable {
-            return .notDeletable
-        }
-        let resources = library.resources(ofPhoto: photo.id)
-        let isPlain = resources == [.image, .liveVideo] || resources == [.liveVideo, .image]
-        return isPlain ? nil : .unsupported
     }
 
     private mutating func image(of photo: SelectedPhoto, name: PhotoName) async -> ReadImage? {

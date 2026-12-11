@@ -157,7 +157,7 @@ public struct RunEngine {
         var preview = Preview()
         for (photo, albumID) in livePhotos(in: selected) {
             let size = library.videoSize(ofPhoto: photo.id)
-            if let reason = SkipReason(for: photo) {
+            if let reason = SkipReason(for: photo, in: library) {
                 preview.skipped[reason, default: SpaceEstimate()].add(size)
                 continue
             }

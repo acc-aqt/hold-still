@@ -116,6 +116,25 @@ import Testing
         #expect(output.contains("Photos doesn't allow deleting: 1 photo\n"))
     }
 
+    @Test func skipsPhotosThatBecomeUnsuitableDuringTheRun() async {
+        for id in ["a", "b", "c"] { library.addPhoto(id) }
+        library.addAlbum("Trip", photos: ["a", "b", "c"])
+        library.afterCreatingStill = { [unowned library] id in
+            guard id == "still of a" else { return }
+            library.change("b") {
+                $0.photo = Photo(id: "b", isLive: true, isEdited: false, effect: .none, isDeletable: false)
+            }
+            library.change("c") { $0.resources.append(.other) }
+        }
+
+        let output = await run(library, answers: "1", "y", "y")
+
+        #expect(Set(library.photos.keys) == ["still of a", "b", "c"])
+        #expect(output.contains("Skipped: 2\n"))
+        #expect(output.contains("Photos doesn't allow deleting: 1 photo\n"))
+        #expect(output.contains("Format that can't be converted and checked safely: 1 photo\n"))
+    }
+
     /// Photos might not report the albums of some photos, such as hidden ones.
     @Test func keepsAPhotoWhoseAlbumsCannotBeRead() async {
         library.addPhoto("a")

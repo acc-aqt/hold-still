@@ -61,6 +61,30 @@ import Testing
         #expect(output.contains("Unrecognized Live effect: 1 photo, would free about 7 MB"))
     }
 
+    @Test func listsPhotosThatCannotBeDeletedOrReplacedAsSkipped() async {
+        library.addPhoto("plain", videoSize: 1_000_000)
+        library.addPhoto("locked", isDeletable: false, videoSize: 2_000_000)
+        library.addPhoto("raw", videoSize: 3_000_000, resources: [.image, .liveVideo, .other])
+        library.addAlbum("Trip", photos: ["plain", "locked", "raw"])
+
+        let output = await run(library, answers: "1", "n")
+
+        #expect(output.contains("Photos to convert: 1\n"))
+        #expect(output.contains("Estimated savings: about 1 MB\n"))
+        #expect(output.contains("Photos doesn't allow deleting: 1 photo, would free about 2 MB\n"))
+        #expect(output.contains("Format that can't be converted and checked safely: 1 photo, would free about 3 MB\n"))
+    }
+
+    @Test func hasNothingToConvertWhenNoPhotoCanBeDeleted() async {
+        library.addPhoto("locked", isDeletable: false)
+        library.addAlbum("Trip", photos: ["locked"])
+
+        let output = await run(library, answers: "1", "y", "y")
+
+        #expect(output.contains("No eligible photos in the selected albums. Nothing was changed."))
+        #expect(!output.contains("Continue?"))
+    }
+
     @Test func saysWhenSomeSizesAreUnknown() async {
         library.addPhoto("a", videoSize: 2_000_000)
         library.addPhoto("b", videoSize: nil)

@@ -20,6 +20,20 @@ enum SkipReason: CaseIterable {
             self = .edited
         }
     }
+
+    /// Covers everything that can be told without reading the image data.
+    init?(for photo: Photo, in library: any PhotoLibrary) {
+        if let reason = SkipReason(for: photo) {
+            self = reason
+        } else if !photo.isDeletable {
+            self = .notDeletable
+        } else {
+            let resources = library.resources(ofPhoto: photo.id)
+            let isPlain = resources == [.image, .liveVideo] || resources == [.liveVideo, .image]
+            if isPlain { return nil }
+            self = .unsupported
+        }
+    }
 }
 
 /// The video space used by a group of photos.
