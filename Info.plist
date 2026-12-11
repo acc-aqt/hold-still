@@ -17,6 +17,6 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>Hold Still lists your albums and previews which Live Photos it can replace with stills.</string>
+    <string>Hold Still replaces the Live Photos in albums you choose with stills.</string>
 </dict>
 </plist>

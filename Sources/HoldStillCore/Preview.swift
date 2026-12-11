@@ -4,6 +4,9 @@ enum SkipReason: CaseIterable {
     case bounce
     case longExposure
     case unknownEffect
+    case onlyInICloud
+    case notDeletable
+    case unsupported
 
     /// The effect comes first because Photos also reports photos with an effect as edited.
     init?(for photo: Photo) {
@@ -36,6 +39,7 @@ struct SpaceEstimate {
 }
 
 struct Preview {
+    var photosToConvert: [SelectedPhoto] = []
     var eligible = SpaceEstimate()
     var alsoInOtherAlbums = 0
     var skipped: [SkipReason: SpaceEstimate] = [:]

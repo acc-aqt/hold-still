@@ -1,17 +1,20 @@
 public struct RunEngine {
     private let library: any PhotoLibrary
     private let interface: CommandLineInterface
+    private let batchSize: Int
 
-    public init(library: any PhotoLibrary, terminal: any Terminal) {
+    /// Each batch of originals is deleted with one prompt from macOS.
+    public init(library: any PhotoLibrary, terminal: any Terminal, batchSize: Int = 50) {
         self.library = library
+        self.batchSize = batchSize
         interface = CommandLineInterface(terminal: terminal)
     }
 
     public func run() async {
-        interface.show(await preview())
+        interface.show(await runToEnd())
     }
 
-    private func preview() async -> Ending {
+    private func runToEnd() async -> Ending {
         switch await library.requestAccess() {
         case .denied: return .accessDenied
         case .limited: return .accessLimited
@@ -27,30 +30,39 @@ public struct RunEngine {
         switch interface.chooseAlbums(from: albums) {
         case .cancelled: return .cancelled
         case .nothing: return .nothingSelected
-        case .selected(let selected): return preview(selected)
+        case .selected(let selected): return await replacePhotos(in: selected)
         }
     }
 
-    private func preview(_ selected: [Album]) -> Ending {
+    private func replacePhotos(in selected: [Album]) async -> Ending {
         interface.showReadingPhotos()
         let preview = makePreview(of: selected)
         interface.show(preview)
-        if preview.eligible.photoCount == 0 {
+        if preview.photosToConvert.isEmpty {
             return .nothingEligible
         }
         interface.showWarnings()
-        return interface.confirm() ? .previewOnly : .cancelled
+        guard interface.confirm() else { return .cancelled }
+        guard interface.confirmUnderICloudLimit() else { return .iCloudLimitNotConfirmed }
+
+        var conversion = Conversion(library: library, interface: interface)
+        var summary = await conversion.run(preview.photosToConvert, batchSize: batchSize)
+        for (reason, skipped) in preview.skipped {
+            summary.skipped[reason, default: 0] += skipped.photoCount
+        }
+        return .finished(summary)
     }
 
     private func makePreview(of selected: [Album]) -> Preview {
         let selectedIDs = Set(selected.map(\.id))
         var preview = Preview()
-        for photo in livePhotos(in: selected) {
+        for (photo, albumID) in livePhotos(in: selected) {
             let size = library.videoSize(ofPhoto: photo.id)
             if let reason = SkipReason(for: photo) {
                 preview.skipped[reason, default: SpaceEstimate()].add(size)
                 continue
             }
+            preview.photosToConvert.append(SelectedPhoto(id: photo.id, albumID: albumID))
             preview.eligible.add(size)
             let isInOtherAlbum = library.albums(containingPhoto: photo.id)
                 .contains { $0.isRegular && !selectedIDs.contains($0.id) }
@@ -61,10 +73,10 @@ public struct RunEngine {
         return preview
     }
 
-    private func livePhotos(in albums: [Album]) -> [Photo] {
+    private func livePhotos(in albums: [Album]) -> [(Photo, Album.ID)] {
         var seen: Set<Photo.ID> = []
         return albums
-            .flatMap { library.photos(inAlbum: $0.id) }
-            .filter { $0.isLive && seen.insert($0.id).inserted }
+            .flatMap { album in library.photos(inAlbum: album.id).map { ($0, album.id) } }
+            .filter { photo, _ in photo.isLive && seen.insert(photo.id).inserted }
     }
 }

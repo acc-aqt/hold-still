@@ -11,6 +11,7 @@ import Testing
 
     @Test(arguments: [
         "\"Date added\" and the names on faces will be lost",
+        "Use it only on disposable photos",
         "Titles may be lost",
         "deleted from all your devices",
         "Shared Library: Hold Still may not detect shared photos",
@@ -39,11 +40,36 @@ import Testing
         #expect(output.contains("Cancelled. Nothing was changed."))
     }
 
-    @Test(arguments: ["y", "YES", " yes "])
-    func continuingSaysThatThisVersionOnlyPreviews(answer: String) async {
-        let output = await run(library, answers: "1", answer)
+    @Test(arguments: ["n", "no", "unsure", "", "maybe"])
+    func notBeingSurelyUnderTheICloudLimitStopsTheRun(answer: String) async {
+        let output = await run(library, answers: "1", "y", answer)
 
-        #expect(output.contains("This version only shows the preview. Nothing was changed."))
-        #expect(!output.contains("Cancelled"))
+        #expect(output.contains("Are you under your iCloud storage limit?"))
+        #expect(output.contains("Nothing was changed."))
+        #expect(Set(library.photos.keys) == ["a"])
+    }
+
+    @Test func endOfInputAtTheICloudQuestionStopsTheRun() async {
+        _ = await run(library, answers: "1", "y")
+
+        #expect(Set(library.photos.keys) == ["a"])
+    }
+
+    @Test(arguments: ["y", "YES", " yes "])
+    func confirmingBothQuestionsConverts(answer: String) async {
+        _ = await run(library, answers: "1", answer, answer)
+
+        #expect(Set(library.photos.keys) == ["still of a"])
+    }
+
+    @Test func everyRunAsksAboutTheICloudLimit() async {
+        _ = await run(library, answers: "1", "y", "y")
+        library.addPhoto("b")
+        library.addAlbum("Home", photos: ["b"])
+
+        let output = await run(library, answers: "2", "y", "no")
+
+        #expect(output.contains("Are you under your iCloud storage limit?"))
+        #expect(library.photos["b"] != nil)
     }
 }

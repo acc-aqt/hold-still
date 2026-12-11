@@ -20,7 +20,8 @@ enum Ending {
     case nothingSelected
     case nothingEligible
     case cancelled
-    case previewOnly
+    case iCloudLimitNotConfirmed
+    case finished(Summary)
 }
 
 struct CommandLineInterface {
@@ -70,6 +71,7 @@ struct CommandLineInterface {
         show("""
 
         Before you continue:
+        - This early version can't resume an interrupted run. Use it only on disposable photos.
         - Each Live Photo is replaced by a new still. "Date added" and the names on faces will be lost.
         - Titles may be lost.
         - With iCloud Photos, the originals are deleted from all your devices.
@@ -83,7 +85,81 @@ struct CommandLineInterface {
 
     func confirm() -> Bool {
         let answer = ask("Continue? [y/N] ") ?? ""
-        return ["y", "yes"].contains(answer.trimmingCharacters(in: .whitespaces).lowercased())
+        return isYes(answer)
+    }
+
+    func confirmUnderICloudLimit() -> Bool {
+        show("""
+
+        If your iCloud storage is over its limit, originals are deleted for good at once, without going to \
+        Recently Deleted. If you don't use iCloud Photos, answer yes.
+        """)
+        let answer = ask("Are you under your iCloud storage limit? [yes/no/unsure] ") ?? ""
+        return isYes(answer)
+    }
+
+    func showConverting(_ photo: PhotoName, position: Int, total: Int) {
+        show("Converting \(position) of \(total): \(photo.filename ?? "unnamed photo")")
+    }
+
+    func showCheckingBeforeDeletion(_ stillCount: Int) {
+        show("\nChecking \(count(stillCount, "still")) again before deleting...")
+    }
+
+    func showAskingToDelete(_ originalCount: Int) {
+        show("Deleting \(count(originalCount, "original")). macOS will ask you to confirm.")
+    }
+
+    private func show(_ summary: Summary) {
+        show("""
+
+        Summary
+          Converted: \(summary.converted)
+          Skipped: \(summary.skipped.values.reduce(0, +))
+          Failed: \(summary.failed.count)
+          Awaiting deletion: \(summary.awaitingDeletion.count)
+        """)
+        if summary.notStarted > 0 {
+            show("  Not started: \(summary.notStarted)")
+        }
+        if !summary.skipped.isEmpty {
+            show("\nSkipped:")
+            for reason in SkipReason.allCases {
+                guard let skipped = summary.skipped[reason] else { continue }
+                show("  \(name(of: reason)): \(count(skipped, "photo"))")
+            }
+        }
+        if !summary.failed.isEmpty {
+            show("\nFailed. Hold Still didn't delete these originals:")
+            for photo in summary.failed {
+                let extra = photo.hasStill ? " Its new still may also be in Photos." : ""
+                show("  \(describe(photo.name)): \(describe(photo.failure))\(extra)")
+            }
+        }
+        if !summary.awaitingDeletion.isEmpty {
+            show("\nAwaiting deletion. \(explain(summary.deletionProblem)) Both the original and its new still are in Photos:")
+            for photo in summary.awaitingDeletion {
+                show("  \(describe(photo))")
+            }
+        }
+        if !summary.awaitingDeletion.isEmpty || summary.failed.contains(where: \.hasStill) {
+            show("""
+
+            Before converting those photos again, delete their new stills. Otherwise Hold Still will make \
+            second ones.
+            """)
+        }
+        if !summary.reorderedAlbums.isEmpty {
+            let titles = summary.reorderedAlbums.map(\.title).joined(separator: ", ")
+            show("\nAlbum order may have changed in: \(titles)")
+        }
+        if summary.converted > 0 {
+            show("""
+
+            Space returns only after Recently Deleted is emptied in Photos. Check your new stills first: \
+            emptying it ends your chance to recover the originals.
+            """)
+        }
     }
 
     func show(_ ending: Ending) {
@@ -102,8 +178,66 @@ struct CommandLineInterface {
             show("No eligible photos in the selected albums. Nothing was changed.")
         case .cancelled:
             show("\nCancelled. Nothing was changed.")
-        case .previewOnly:
-            show("This version only shows the preview. Nothing was changed.")
+        case .iCloudLimitNotConfirmed:
+            show("""
+            Nothing was changed. Over the limit, deleted photos can't be recovered from Recently Deleted.
+            Check your storage in System Settings > your name > iCloud, then run Hold Still again.
+            """)
+        case .finished(let summary):
+            show(summary)
+        }
+    }
+
+    private func isYes(_ answer: String) -> Bool {
+        ["y", "yes"].contains(answer.trimmingCharacters(in: .whitespaces).lowercased())
+    }
+
+    private func describe(_ photo: PhotoName) -> String {
+        let filename = photo.filename ?? "Unnamed photo"
+        guard let date = photo.date else { return filename }
+        return "\(filename) (\(date.formatted(date: .abbreviated, time: .standard)))"
+    }
+
+    private func describe(_ failure: ConversionFailure) -> String {
+        switch failure {
+        case .originalUnreadable(let reason): "The original couldn't be read. \(reason)"
+        case .albumsUnreadable: "Its albums couldn't be read."
+        case .stillNotCreated(let reason): "The still couldn't be created. \(reason)"
+        case .notVerified(let problem): describe(problem)
+        }
+    }
+
+    private func describe(_ problem: VerificationProblem) -> String {
+        switch problem {
+        case .originalChanged: "The original was changed or removed during the run."
+        case .originalUnreadable: "The original couldn't be read for checking."
+        case .stillMissing: "The still couldn't be found."
+        case .stillNotPlain: "The still isn't a plain photo without video."
+        case .stillUnreadable: "The still couldn't be read for checking."
+        case .pictureDiffers: "The still's picture differs from the original's or couldn't be compared."
+        case .metadataDiffers(let fields): "The still's \(fields.map(name).joined(separator: ", ")) didn't match."
+        case .albumsMissing: "The still isn't in all of the original's albums."
+        }
+    }
+
+    private func explain(_ problem: DeletionProblem?) -> String {
+        switch problem {
+        case .cancelled: "The deletion was cancelled."
+        case .failed(let reason): "Photos couldn't delete the originals. \(reason)"
+        case .incomplete, nil: "Photos didn't delete these originals."
+        }
+    }
+
+    private func name(of field: MetadataField) -> String {
+        switch field {
+        case .filename: "filename"
+        case .date: "date"
+        case .location: "location"
+        case .favorite: "favorite status"
+        case .hidden: "hidden status"
+        case .caption: "caption"
+        case .keywords: "keywords"
+        case .rating: "rating"
         }
     }
 
@@ -147,6 +281,9 @@ struct CommandLineInterface {
         case .bounce: "Bounce"
         case .longExposure: "Long Exposure"
         case .unknownEffect: "Unrecognized Live effect"
+        case .onlyInICloud: "Stored only in iCloud"
+        case .notDeletable: "Photos doesn't allow deleting"
+        case .unsupported: "Format that can't be converted and checked safely"
         }
     }
 

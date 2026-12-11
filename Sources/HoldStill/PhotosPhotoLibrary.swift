@@ -32,15 +32,154 @@ struct PhotosPhotoLibrary: PhotoLibrary {
         return sizes.reduce(0, +)
     }
 
-    /// The access prompt belongs to the app, so the app comes to the front while it is shown.
-    @MainActor
+    func photo(_ photoID: Photo.ID) -> Photo? {
+        asset(photoID).map(photo)
+    }
+
+    func details(ofPhoto photoID: Photo.ID) -> PhotoDetails? {
+        guard let asset = asset(photoID) else { return nil }
+        let metadata = asset.extendedMetadata
+        return PhotoDetails(
+            filename: metadata.originalFilename,
+            date: asset.creationDate,
+            location: asset.location.map {
+                Location(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude)
+            },
+            isFavorite: asset.isFavorite,
+            isHidden: asset.isHidden,
+            caption: metadata.caption,
+            keywords: Set(metadata.keywords),
+            rating: asset.rating.rawValue
+        )
+    }
+
+    func resources(ofPhoto photoID: Photo.ID) -> [PhotoResource] {
+        guard let asset = asset(photoID) else { return [] }
+        return PHAssetResource.assetResources(for: asset).map { resource in
+            switch resource.type {
+            case .photo: .image
+            case .pairedVideo: .liveVideo
+            default: .other
+            }
+        }
+    }
+
+    func imageData(ofPhoto photoID: Photo.ID) async throws -> Data {
+        guard let asset = asset(photoID), let resource = imageResource(of: asset) else {
+            throw LibraryFailure.photoNotFound
+        }
+        let data = try await read(resource)
+        if let size = resource.dataSize, data.count < size {
+            throw LibraryFailure.incompleteData
+        }
+        return data
+    }
+
+    func createStill(
+        ofPhoto originalID: Photo.ID,
+        imageData: Data,
+        details: PhotoDetails,
+        inAlbums albumIDs: [Album.ID]
+    ) async throws -> Photo.ID {
+        guard let original = asset(originalID), let resource = imageResource(of: original) else {
+            throw LibraryFailure.photoNotFound
+        }
+        let albums = objects(
+            in: PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: albumIDs, options: nil)
+        )
+        guard albums.count == albumIDs.count, albums.allSatisfy({ $0.canPerform(.addContent) }) else {
+            throw LibraryFailure.albumNotWritable
+        }
+        let contentType = resource.contentType
+        var stillID: String?
+        try PHPhotoLibrary.shared().performChangesAndWait {
+            let request = PHAssetCreationRequest.forAsset()
+            let options = PHAssetResourceCreationOptions()
+            options.originalFilename = details.filename
+            options.contentType = contentType
+            request.addResource(with: .photo, data: imageData, options: options)
+            request.location = original.location
+            request.isFavorite = details.isFavorite
+            request.isHidden = details.isHidden
+            request.caption = details.caption
+            details.keywords.forEach(request.addKeyword)
+            request.rating = original.rating
+            guard let placeholder = request.placeholderForCreatedAsset else { return }
+            stillID = placeholder.localIdentifier
+            albums.forEach { add(placeholder, nextTo: original, in: $0) }
+        }
+        guard let stillID else { throw LibraryFailure.stillNotIdentified }
+        return stillID
+    }
+
+    func setDate(_ date: Date, ofPhoto photoID: Photo.ID) async throws {
+        guard let asset = asset(photoID) else { throw LibraryFailure.photoNotFound }
+        try PHPhotoLibrary.shared().performChangesAndWait {
+            PHAssetChangeRequest(for: asset).creationDate = date
+        }
+    }
+
+    func deletePhotos(_ photoIDs: [Photo.ID]) async throws {
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: photoIDs, options: nil)
+        try await inFront {
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetChangeRequest.deleteAssets(assets)
+                }
+            } catch let error as PHPhotosError where error.code == .userCancelled {
+                throw PhotoLibraryError.cancelled
+            }
+        }
+    }
+
     private func askForAccess() async -> PHAuthorizationStatus {
+        await inFront { await PHPhotoLibrary.requestAuthorization(for: .readWrite) }
+    }
+
+    /// Photos' prompts belong to the app, so the app comes to the front while one may be shown.
+    @MainActor
+    private func inFront<T: Sendable>(_ showPrompt: @Sendable () async throws -> T) async rethrows -> T {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
-        let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-        NSApp.hide(nil)
-        NSApp.setActivationPolicy(.accessory)
-        return status
+        defer {
+            NSApp.hide(nil)
+            NSApp.setActivationPolicy(.accessory)
+        }
+        return try await showPrompt()
+    }
+
+    /// Takes the original's place in the album, pushing the original back by one, where the album allows it.
+    private func add(_ still: PHObjectPlaceholder, nextTo original: PHAsset, in album: PHAssetCollection) {
+        let current = PHAsset.fetchAssets(in: album, options: includingHidden())
+        let request = PHAssetCollectionChangeRequest(for: album, assets: current)
+        let position = current.index(of: original)
+        if position != NSNotFound, album.canPerform(.rearrangeContent) {
+            request?.insertAssets([still] as NSArray, at: IndexSet(integer: position))
+        } else {
+            request?.addAssets([still] as NSArray)
+        }
+    }
+
+    private func imageResource(of asset: PHAsset) -> PHAssetResource? {
+        PHAssetResource.assetResources(for: asset).first { $0.type == .photo }
+    }
+
+    private func read(_ resource: PHAssetResource) async throws -> Data {
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = false
+        let received = ReceivedData()
+        return try await withCheckedThrowingContinuation { continuation in
+            PHAssetResourceManager.default().requestData(for: resource, options: options) { chunk in
+                received.data.append(chunk)
+            } completionHandler: { error in
+                switch error {
+                case nil: continuation.resume(returning: received.data)
+                case let error as PHPhotosError where error.code == .networkAccessRequired:
+                    continuation.resume(throwing: PhotoLibraryError.onlyInICloud)
+                case let error?: continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 
     private func access(for status: PHAuthorizationStatus) -> PhotosAccess {
@@ -87,7 +226,8 @@ struct PhotosPhotoLibrary: PhotoLibrary {
             id: asset.localIdentifier,
             isLive: asset.mediaSubtypes.contains(.photoLive),
             isEdited: asset.hasAdjustments || asset.adjustmentsState != .none,
-            effect: effect(for: asset.playbackVariation)
+            effect: effect(for: asset.playbackVariation),
+            isDeletable: asset.canPerform(.delete)
         )
     }
 
@@ -119,5 +259,26 @@ struct PhotosPhotoLibrary: PhotoLibrary {
 
     private func objects<T: PHObject>(in result: PHFetchResult<T>) -> [T] {
         result.objects(at: IndexSet(integersIn: 0..<result.count))
+    }
+}
+
+/// Photos delivers a resource's data in order, one chunk at a time.
+private final class ReceivedData: @unchecked Sendable {
+    var data = Data()
+}
+
+private enum LibraryFailure: LocalizedError {
+    case photoNotFound
+    case incompleteData
+    case albumNotWritable
+    case stillNotIdentified
+
+    var errorDescription: String? {
+        switch self {
+        case .photoNotFound: "The photo is no longer in Photos."
+        case .incompleteData: "Photos returned incomplete image data."
+        case .albumNotWritable: "One of its albums can't be changed."
+        case .stillNotIdentified: "Photos didn't say which photo it created."
+        }
     }
 }
