@@ -18,6 +18,7 @@ import Testing
         "the new stills go into your personal library",
         "deleting shared photos can affect other people",
         "Disk use rises until you empty Recently Deleted",
+        "If a run is interrupted, finish it on this Mac. Hold Still doesn't know about it on another Mac",
     ])
     func warnsBeforeAskingToContinue(warning: String) async throws {
         let output = await run(library, answers: "1", "n")

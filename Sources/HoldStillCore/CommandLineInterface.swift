@@ -110,6 +110,8 @@ struct CommandLineInterface {
         photos: the new stills go into your personal library, and deleting shared photos can affect other people.
         - Disk use rises until you empty Recently Deleted. Savings on this Mac may be smaller if it uses \
         Optimize Mac Storage.
+        - If a run is interrupted, finish it on this Mac. Hold Still doesn't know about it on another Mac, and \
+        could make second stills there.
 
         """)
     }
