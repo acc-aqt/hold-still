@@ -56,6 +56,7 @@ struct CommandLineInterface {
         show("\nPhotos to convert: \(preview.eligible.photoCount)")
         if preview.eligible.photoCount > 0 {
             show("Estimated savings: \(savings(preview.eligible))")
+            show("Need downloading from iCloud: \(describe(preview.downloads))")
             show("Also in albums you didn't select: \(count(preview.alsoInOtherAlbums, "photo"))")
         }
         if !preview.skipped.isEmpty {
@@ -269,6 +270,17 @@ struct CommandLineInterface {
             }
         }
         return "\(album.title) (\(details.joined(separator: ", ")))"
+    }
+
+    private func describe(_ downloads: DownloadEstimate) -> String {
+        if downloads.unknownCount == 0 {
+            return count(downloads.neededCount, "photo")
+        }
+        if downloads.unknownCount == downloads.photoCount {
+            return "unknown"
+        }
+        let unknown = count(downloads.unknownCount, "photo")
+        return "at least \(count(downloads.neededCount, "photo")) (unknown for \(unknown))"
     }
 
     private func savings(_ estimate: SpaceEstimate) -> String {

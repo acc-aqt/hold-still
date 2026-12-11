@@ -132,6 +132,8 @@ public protocol PhotoLibrary {
     func resources(ofPhoto photoID: Photo.ID) -> [PhotoResource]
     /// The photo's unmodified image data as Photos stores it, read without using the network.
     func imageData(ofPhoto photoID: Photo.ID) async throws -> Data
+    /// Whether the photo's unmodified image data can be read without using the network, or nil when Photos doesn't say.
+    func isImageDownloaded(ofPhoto photoID: Photo.ID) async -> Bool?
     /// Downloads the photo's unmodified image data from iCloud, without its video.
     func downloadImageData(ofPhoto photoID: Photo.ID) -> AsyncThrowingStream<DownloadEvent, any Error>
     /// Adds a photo made only from `imageData`, with the original's details and next to it in each album.

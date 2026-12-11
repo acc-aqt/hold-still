@@ -96,4 +96,39 @@ import Testing
 
         #expect(output.contains("Downloading from iCloud: 50%\nConverting 2 of 2"))
     }
+
+    @Test func previewSaysHowManyPhotosNeedDownloading() async {
+        library.addPhoto("edited", isEdited: true)
+        library.addAlbum("Home", photos: ["edited"])
+        library.onlyInICloud = ["a", "edited"]
+
+        let output = await run(library, answers: "1 2", "n")
+
+        #expect(output.contains("Need downloading from iCloud: 1 photo\n"))
+        #expect(library.downloads.isEmpty)
+    }
+
+    @Test func previewSaysWhenNoPhotosNeedDownloading() async {
+        library.onlyInICloud = []
+
+        let output = await run(library, answers: "1", "n")
+
+        #expect(output.contains("Need downloading from iCloud: 0 photos\n"))
+    }
+
+    @Test func previewSaysWhenItCannotTellForSomePhotos() async {
+        library.unreadable["b"] = FakeError()
+
+        let output = await run(library, answers: "1", "n")
+
+        #expect(output.contains("Need downloading from iCloud: at least 1 photo (unknown for 1 photo)\n"))
+    }
+
+    @Test func previewClaimsNoCountWhenItCannotTellForAnyPhoto() async {
+        library.unreadable = ["a": FakeError(), "b": FakeError()]
+
+        let output = await run(library, answers: "1", "n")
+
+        #expect(output.contains("Need downloading from iCloud: unknown\n"))
+    }
 }

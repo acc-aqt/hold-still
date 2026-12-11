@@ -73,6 +73,27 @@ struct PhotosPhotoLibrary: PhotoLibrary {
         throw LibraryFailure.incompleteData
     }
 
+    /// Asks for the data without the network, and stops at the first of it or at Photos' reason for having none.
+    func isImageDownloaded(ofPhoto photoID: Photo.ID) async -> Bool? {
+        guard let asset = asset(photoID), let resource = imageResource(of: asset) else { return nil }
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = false
+        let (answers, continuation) = AsyncStream.makeStream(of: Bool.self)
+        let manager = PHAssetResourceManager.default()
+        let request = manager.requestData(for: resource, options: options) { _ in
+            continuation.yield(true)
+        } completionHandler: { error in
+            if (error as? PHPhotosError)?.code == .networkAccessRequired {
+                continuation.yield(false)
+            }
+            continuation.finish()
+        }
+        var iterator = answers.makeAsyncIterator()
+        let answer = await iterator.next()
+        manager.cancelDataRequest(request)
+        return answer
+    }
+
     func downloadImageData(ofPhoto photoID: Photo.ID) -> AsyncThrowingStream<DownloadEvent, any Error> {
         readImageData(ofPhoto: photoID, usingNetwork: true)
     }

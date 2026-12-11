@@ -36,7 +36,7 @@ public struct RunEngine {
 
     private func replacePhotos(in selected: [Album]) async -> Ending {
         interface.showReadingPhotos()
-        let preview = makePreview(of: selected)
+        let preview = await makePreview(of: selected)
         interface.show(preview)
         if preview.photosToConvert.isEmpty {
             return .nothingEligible
@@ -53,7 +53,7 @@ public struct RunEngine {
         return .finished(summary)
     }
 
-    private func makePreview(of selected: [Album]) -> Preview {
+    private func makePreview(of selected: [Album]) async -> Preview {
         let selectedIDs = Set(selected.map(\.id))
         var preview = Preview()
         for (photo, albumID) in livePhotos(in: selected) {
@@ -64,6 +64,7 @@ public struct RunEngine {
             }
             preview.photosToConvert.append(SelectedPhoto(id: photo.id, albumID: albumID))
             preview.eligible.add(size)
+            preview.downloads.add(isDownloaded: await library.isImageDownloaded(ofPhoto: photo.id))
             let isInOtherAlbum = library.albums(containingPhoto: photo.id)
                 .contains { $0.isRegular && !selectedIDs.contains($0.id) }
             if isInOtherAlbum {

@@ -115,6 +115,10 @@ final class FakePhotoLibrary: PhotoLibrary {
         return photo.imageData
     }
 
+    func isImageDownloaded(ofPhoto photoID: String) async -> Bool? {
+        unreadable[photoID] == nil ? !onlyInICloud.contains(photoID) : nil
+    }
+
     func downloadImageData(ofPhoto photoID: String) -> AsyncThrowingStream<DownloadEvent, any Error> {
         downloads.append(photoID)
         return AsyncThrowingStream { continuation in
