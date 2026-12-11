@@ -77,6 +77,7 @@ struct CommandLineInterface {
         show("\nPhotos to convert: \(preview.eligible.photoCount)")
         if preview.eligible.photoCount > 0 {
             show("Estimated savings: \(savings(preview.eligible))")
+            show("Need downloading from iCloud: \(describe(preview.downloads))")
             show("Also in albums you didn't select: \(count(preview.alsoInOtherAlbums, "photo"))")
         }
         if preview.alreadyHaveStills > 0 {
@@ -134,6 +135,15 @@ struct CommandLineInterface {
 
     func showConverting(_ photo: PhotoName, position: Int, total: Int) {
         show("Converting \(position) of \(total): \(photo.filename ?? "unnamed photo")")
+    }
+
+    /// Replaces the percentage shown before on the same line.
+    func showDownloading(percent: Int) {
+        terminal.write("\r  Downloading from iCloud: \(percent)%")
+    }
+
+    func showDownloadEnded() {
+        terminal.write("\n")
     }
 
     func showCheckingBeforeDeletion(_ stillCount: Int) {
@@ -243,6 +253,8 @@ struct CommandLineInterface {
     private func describe(_ failure: ConversionFailure) -> String {
         switch failure {
         case .originalUnreadable(let reason): "The original couldn't be read. \(reason)"
+        case .offline: "The original couldn't be downloaded from iCloud. Check your internet connection."
+        case .downloadFailed(let reason): "The original couldn't be downloaded from iCloud. \(reason)"
         case .albumsUnreadable: "Its albums couldn't be read."
         case .stillNotCreated(let reason): "The still couldn't be created. \(reason)"
         case .notVerified(let problem): describe(problem)
@@ -305,6 +317,17 @@ struct CommandLineInterface {
         return "\(album.title) (\(details.joined(separator: ", ")))"
     }
 
+    private func describe(_ downloads: DownloadEstimate) -> String {
+        if downloads.unknownCount == 0 {
+            return count(downloads.neededCount, "photo")
+        }
+        if downloads.unknownCount == downloads.photoCount {
+            return "unknown"
+        }
+        let unknown = count(downloads.unknownCount, "photo")
+        return "at least \(count(downloads.neededCount, "photo")) (unknown for \(unknown))"
+    }
+
     private func savings(_ estimate: SpaceEstimate) -> String {
         if estimate.unknownCount == 0 {
             return "about \(bytes(estimate.knownBytes))"
@@ -326,7 +349,6 @@ struct CommandLineInterface {
         case .bounce: "Bounce"
         case .longExposure: "Long Exposure"
         case .unknownEffect: "Unrecognized Live effect"
-        case .onlyInICloud: "Stored only in iCloud"
         case .notDeletable: "Photos doesn't allow deleting"
         case .unsupported: "Format that can't be converted and checked safely"
         case .recovered: "Recovered after Hold Still replaced it"

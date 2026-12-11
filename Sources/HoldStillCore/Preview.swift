@@ -4,7 +4,6 @@ enum SkipReason: CaseIterable {
     case bounce
     case longExposure
     case unknownEffect
-    case onlyInICloud
     case notDeletable
     case unsupported
     case recovered
@@ -39,9 +38,26 @@ struct SpaceEstimate {
     }
 }
 
+/// How many photos must be downloaded from iCloud.
+struct DownloadEstimate {
+    var photoCount = 0
+    var neededCount = 0
+    var unknownCount = 0
+
+    mutating func add(isDownloaded: Bool?) {
+        photoCount += 1
+        switch isDownloaded {
+        case true?: break
+        case false?: neededCount += 1
+        case nil: unknownCount += 1
+        }
+    }
+}
+
 struct Preview {
     var photosToConvert: [SelectedPhoto] = []
     var eligible = SpaceEstimate()
+    var downloads = DownloadEstimate()
     var alsoInOtherAlbums = 0
     var alreadyHaveStills = 0
     var skipped: [SkipReason: SpaceEstimate] = [:]

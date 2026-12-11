@@ -26,8 +26,15 @@ enum MetadataField: CaseIterable {
 /// and anything missing or unreadable is a problem.
 struct Verifier {
     let library: any PhotoLibrary
+    let reader: ImageReader
 
-    func problem(withStill stillID: Photo.ID, ofOriginal originalID: Photo.ID) async -> VerificationProblem? {
+    /// `downloadedData` is the original's unmodified image data from earlier in the run, which Photos never changes.
+    /// It's used only if Photos hasn't kept that data on this Mac. The still is always read again.
+    func problem(
+        withStill stillID: Photo.ID,
+        ofOriginal originalID: Photo.ID,
+        downloadedData: Data? = nil
+    ) async -> VerificationProblem? {
         guard let original = library.photo(originalID), original.isLive, original.isDeletable,
               SkipReason(for: original) == nil,
               let wanted = library.details(ofPhoto: originalID)
@@ -44,9 +51,10 @@ struct Verifier {
         if !regularAlbumIDs(of: originalID).isSubset(of: regularAlbumIDs(of: stillID)) {
             return .albumsMissing
         }
-        guard let originalData = try? await library.imageData(ofPhoto: originalID) else { return .originalUnreadable }
-        guard let stillData = try? await library.imageData(ofPhoto: stillID) else { return .stillUnreadable }
-        return Picture.isSame(originalData, stillData) ? nil : .pictureDiffers
+        guard let originalImage = try? await reader.read(originalID, downloadedEarlier: downloadedData)
+        else { return .originalUnreadable }
+        guard let stillImage = try? await reader.read(stillID) else { return .stillUnreadable }
+        return Picture.isSame(originalImage.data, stillImage.data) ? nil : .pictureDiffers
     }
 
     func regularAlbumIDs(of photoID: Photo.ID) -> Set<Album.ID> {

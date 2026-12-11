@@ -8,6 +8,8 @@ struct SelectedPhoto {
 
 enum ConversionFailure: Error {
     case originalUnreadable(String)
+    case offline
+    case downloadFailed(String)
     case albumsUnreadable
     case stillNotCreated(String)
     case notVerified(VerificationProblem)
@@ -57,6 +59,7 @@ struct Conversion {
     private let interface: CommandLineInterface
     private let journal: Journal
     private let remakingStillsOf: Set<Photo.ID>
+    private let reader: ImageReader
     private let verifier: Verifier
     private var summary = Summary()
 
@@ -71,13 +74,16 @@ struct Conversion {
         self.interface = interface
         self.journal = journal
         self.remakingStillsOf = remakingStillsOf
-        verifier = Verifier(library: library)
+        reader = ImageReader(library: library, interface: interface)
+        verifier = Verifier(library: library, reader: reader)
     }
 
     private struct Pair {
         let originalID: Photo.ID
         let stillID: Photo.ID
         let name: PhotoName
+        /// The original's image data, if it had to be downloaded.
+        let downloadedData: Data?
     }
 
     /// Stops after the first batch whose originals couldn't be deleted, so that no more stills pile up,
@@ -128,28 +134,35 @@ struct Conversion {
             fail(name, .albumsUnreadable, hasStill: existingStill(of: photo.id) != nil)
             return nil
         }
+        let existing = existingStill(of: photo.id)
+        if existing == nil, journal.entry(for: photo.id)?.stillID != nil, !remakingStillsOf.contains(photo.id) {
+            fail(name, .stillGone, hasStill: false)
+            return nil
+        }
+        guard let image = await image(of: photo, name: name) else { return nil }
+        let downloadedData = image.wasDownloaded ? image.data : nil
+
         let stillID: Photo.ID
-        if let existing = existingStill(of: photo.id) {
+        if let existing {
             stillID = existing
         } else {
-            if journal.entry(for: photo.id)?.stillID != nil, !remakingStillsOf.contains(photo.id) {
-                fail(name, .stillGone, hasStill: false)
-                return nil
-            }
-            guard let created = try await createStill(of: photo, name: name, details: details, inAlbums: albumIDs)
-            else { return nil }
+            guard let created = try await createStill(
+                of: photo, name: name, imageData: image.data, details: details, inAlbums: albumIDs
+            ) else { return nil }
             stillID = created
         }
         // After that, a different date means that the user changed it.
         if journal.entry(for: photo.id)?.state == .stillCreated {
             await matchDate(ofStill: stillID, to: details)
         }
-        if let problem = await verifier.problem(withStill: stillID, ofOriginal: photo.id) {
+        if let problem = await verifier.problem(
+            withStill: stillID, ofOriginal: photo.id, downloadedData: downloadedData
+        ) {
             fail(name, .notVerified(problem), hasStill: true)
             return nil
         }
         try journal.record(.verified, photo.id)
-        return Pair(originalID: photo.id, stillID: stillID, name: name)
+        return Pair(originalID: photo.id, stillID: stillID, name: name, downloadedData: downloadedData)
     }
 
     private func existingStill(of originalID: Photo.ID) -> Photo.ID? {
@@ -158,9 +171,12 @@ struct Conversion {
     }
 
     private mutating func createStill(
-        of photo: SelectedPhoto, name: PhotoName, details: PhotoDetails, inAlbums albumIDs: Set<Album.ID>
+        of photo: SelectedPhoto,
+        name: PhotoName,
+        imageData: Data,
+        details: PhotoDetails,
+        inAlbums albumIDs: Set<Album.ID>
     ) async throws -> Photo.ID? {
-        guard let imageData = await imageData(of: photo, name: name) else { return nil }
         try journal.record(.planned, photo.id)
         do {
             return try await library.createStill(
@@ -171,8 +187,8 @@ struct Conversion {
         } catch let error as JournalError {
             throw error
         } catch {
-            let stillID = existingStill(of: photo.id)
-            fail(name, .stillNotCreated(error.localizedDescription), hasStill: stillID != nil)
+            let hasStill = existingStill(of: photo.id) != nil
+            fail(name, .stillNotCreated(error.localizedDescription), hasStill: hasStill)
             return nil
         }
     }
@@ -189,17 +205,15 @@ struct Conversion {
         return isPlain ? nil : .unsupported
     }
 
-    private mutating func imageData(of photo: SelectedPhoto, name: PhotoName) async -> Data? {
+    private mutating func image(of photo: SelectedPhoto, name: PhotoName) async -> ReadImage? {
         do {
-            let data = try await library.imageData(ofPhoto: photo.id)
-            if Picture.canCompare(data) {
-                return data
+            let image = try await reader.read(photo.id)
+            if Picture.canCompare(image.data) {
+                return image
             }
             summary.skipped[.unsupported, default: 0] += 1
-        } catch PhotoLibraryError.onlyInICloud {
-            summary.skipped[.onlyInICloud, default: 0] += 1
         } catch {
-            fail(name, .originalUnreadable(error.localizedDescription), hasStill: false)
+            fail(name, error, hasStill: existingStill(of: photo.id) != nil)
         }
         return nil
     }
@@ -243,7 +257,9 @@ struct Conversion {
             if isReplaced(pair) {
                 // A delete prompt left open by an earlier run can still be confirmed.
                 recordDeletion(of: [pair])
-            } else if let problem = await verifier.problem(withStill: pair.stillID, ofOriginal: pair.originalID) {
+            } else if let problem = await verifier.problem(
+                withStill: pair.stillID, ofOriginal: pair.originalID, downloadedData: pair.downloadedData
+            ) {
                 fail(pair.name, .notVerified(problem), hasStill: true)
             } else {
                 verified.append(pair)

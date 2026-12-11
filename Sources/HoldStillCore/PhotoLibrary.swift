@@ -108,6 +108,14 @@ public enum PhotoLibraryError: Error {
     case onlyInICloud
     /// The user declined macOS's delete prompt.
     case cancelled
+    /// iCloud couldn't be reached.
+    case networkError
+}
+
+public enum DownloadEvent: Sendable {
+    /// The fraction downloaded so far, from 0 to 1.
+    case progress(Double)
+    case finished(Data)
 }
 
 /// The only route to the user's photos. Implementations report what Photos says and leave policy to `RunEngine`.
@@ -124,6 +132,10 @@ public protocol PhotoLibrary {
     func resources(ofPhoto photoID: Photo.ID) -> [PhotoResource]
     /// The photo's unmodified image data as Photos stores it, read without using the network.
     func imageData(ofPhoto photoID: Photo.ID) async throws -> Data
+    /// Whether the photo's unmodified image data can be read without using the network, or nil when Photos doesn't say.
+    func isImageDownloaded(ofPhoto photoID: Photo.ID) async -> Bool?
+    /// Downloads the photo's unmodified image data from iCloud, without its video.
+    func downloadImageData(ofPhoto photoID: Photo.ID) -> AsyncThrowingStream<DownloadEvent, any Error>
     /// Adds a photo made only from `imageData`, with the original's details and next to it in each album.
     /// The date comes from the image data itself, as Photos reads it.
     /// Passes the still's identifier to `willCreate` before the still can exist. If that throws, no still is made.

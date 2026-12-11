@@ -34,6 +34,11 @@ final class FakePhotoLibrary: PhotoLibrary {
 
     /// Photos whose image data can't be read, and why.
     var unreadable: [String: any Error] = [:]
+    /// Photos whose image data isn't on this Mac. Downloading doesn't change that, because Photos may not keep the data.
+    var onlyInICloud: Set<String> = []
+    var failedDownloads: [String: any Error] = [:]
+    var downloadProgress: [Double] = [1]
+    private(set) var downloads: [String] = []
     var failsToCreateStillOf: Set<String> = []
     /// Originals whose stills Photos doesn't save, or saves but reports an error for, after saying which still it will be.
     var losesConnectionCreatingStillOf: Set<String> = []
@@ -144,8 +149,26 @@ final class FakePhotoLibrary: PhotoLibrary {
     func imageData(ofPhoto photoID: String) async throws -> Data {
         await pass(.readingImage)
         if let error = unreadable[photoID] { throw error }
+        if onlyInICloud.contains(photoID) { throw PhotoLibraryError.onlyInICloud }
         guard let photo = photos[photoID] else { throw FakeError() }
         return photo.imageData
+    }
+
+    func isImageDownloaded(ofPhoto photoID: String) async -> Bool? {
+        unreadable[photoID] == nil ? !onlyInICloud.contains(photoID) : nil
+    }
+
+    func downloadImageData(ofPhoto photoID: String) -> AsyncThrowingStream<DownloadEvent, any Error> {
+        downloads.append(photoID)
+        return AsyncThrowingStream { continuation in
+            downloadProgress.forEach { continuation.yield(.progress($0)) }
+            if let error = failedDownloads[photoID] {
+                continuation.finish(throwing: error)
+            } else {
+                continuation.yield(.finished(photos[photoID]!.imageData))
+                continuation.finish()
+            }
+        }
     }
 
     func createStill(

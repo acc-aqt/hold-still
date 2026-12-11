@@ -65,14 +65,37 @@ struct PhotosPhotoLibrary: PhotoLibrary {
     }
 
     func imageData(ofPhoto photoID: Photo.ID) async throws -> Data {
-        guard let asset = asset(photoID), let resource = imageResource(of: asset) else {
-            throw LibraryFailure.photoNotFound
+        for try await event in readImageData(ofPhoto: photoID, usingNetwork: false) {
+            if case .finished(let data) = event {
+                return data
+            }
         }
-        let data = try await read(resource)
-        if let size = resource.dataSize, data.count < size {
-            throw LibraryFailure.incompleteData
+        throw LibraryFailure.incompleteData
+    }
+
+    /// Asks for the data without the network, and stops at the first of it or at Photos' reason for having none.
+    func isImageDownloaded(ofPhoto photoID: Photo.ID) async -> Bool? {
+        guard let asset = asset(photoID), let resource = imageResource(of: asset) else { return nil }
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = false
+        let (answers, continuation) = AsyncStream.makeStream(of: Bool.self)
+        let manager = PHAssetResourceManager.default()
+        let request = manager.requestData(for: resource, options: options) { _ in
+            continuation.yield(true)
+        } completionHandler: { error in
+            if (error as? PHPhotosError)?.code == .networkAccessRequired {
+                continuation.yield(false)
+            }
+            continuation.finish()
         }
-        return data
+        var iterator = answers.makeAsyncIterator()
+        let answer = await iterator.next()
+        manager.cancelDataRequest(request)
+        return answer
+    }
+
+    func downloadImageData(ofPhoto photoID: Photo.ID) -> AsyncThrowingStream<DownloadEvent, any Error> {
+        readImageData(ofPhoto: photoID, usingNetwork: true)
     }
 
     func createStill(
@@ -181,21 +204,40 @@ struct PhotosPhotoLibrary: PhotoLibrary {
         PHAssetResource.assetResources(for: asset).first { $0.type == .photo }
     }
 
-    private func read(_ resource: PHAssetResource) async throws -> Data {
-        let options = PHAssetResourceRequestOptions()
-        options.isNetworkAccessAllowed = false
-        let received = ReceivedData()
-        return try await withCheckedThrowingContinuation { continuation in
+    private func readImageData(
+        ofPhoto photoID: Photo.ID,
+        usingNetwork: Bool
+    ) -> AsyncThrowingStream<DownloadEvent, any Error> {
+        AsyncThrowingStream { continuation in
+            guard let asset = asset(photoID), let resource = imageResource(of: asset) else {
+                continuation.finish(throwing: LibraryFailure.photoNotFound)
+                return
+            }
+            let options = PHAssetResourceRequestOptions()
+            options.isNetworkAccessAllowed = usingNetwork
+            options.progressHandler = { continuation.yield(.progress($0)) }
+            let expectedSize = resource.dataSize ?? 0
+            let received = ReceivedData()
             PHAssetResourceManager.default().requestData(for: resource, options: options) { chunk in
                 received.data.append(chunk)
             } completionHandler: { error in
-                switch error {
-                case nil: continuation.resume(returning: received.data)
-                case let error as PHPhotosError where error.code == .networkAccessRequired:
-                    continuation.resume(throwing: PhotoLibraryError.onlyInICloud)
-                case let error?: continuation.resume(throwing: error)
+                if let error {
+                    continuation.finish(throwing: libraryError(for: error))
+                } else if received.data.count < expectedSize {
+                    continuation.finish(throwing: LibraryFailure.incompleteData)
+                } else {
+                    continuation.yield(.finished(received.data))
+                    continuation.finish()
                 }
             }
+        }
+    }
+
+    private func libraryError(for error: any Error) -> any Error {
+        switch (error as? PHPhotosError)?.code {
+        case .networkAccessRequired: PhotoLibraryError.onlyInICloud
+        case .networkError: PhotoLibraryError.networkError
+        default: error
         }
     }
 

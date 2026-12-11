@@ -200,6 +200,28 @@ import Testing
         #expect(output.contains("Recovered after Hold Still replaced it: 1 photo"))
     }
 
+    @Test func downloadsAnOriginalAgainOnce() async {
+        library.onlyInICloud = ["a"]
+        await cancelDeletion()
+        #expect(library.downloads == ["a"])
+
+        _ = await run(library, answers: "1", "y", "y")
+
+        #expect(library.downloads == ["a", "a"])
+        #expect(identifiers == ["still of a", "still of b", "still of c"])
+    }
+
+    @Test func keepsAnOriginalThatCannotBeDownloadedAgain() async {
+        library.onlyInICloud = ["a"]
+        await cancelDeletion()
+        library.failedDownloads["a"] = PhotoLibraryError.networkError
+
+        let output = await run(library, answers: "1", "y", "y")
+
+        #expect(identifiers == ["a", "still of a", "still of b", "still of c"])
+        #expect(output.contains("Check your internet connection. Its new still may also be in Photos."))
+    }
+
     /// A killed app's delete prompt stays open, so it can be confirmed during the next run.
     @Test func handlesAnOldDeletePromptConfirmedDuringTheNextRun() async {
         await cancelDeletion()
