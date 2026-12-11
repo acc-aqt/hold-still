@@ -98,6 +98,18 @@ struct PhotosPhotoLibrary: PhotoLibrary {
         readImageData(ofPhoto: photoID, usingNetwork: true)
     }
 
+    func videoFilename(ofPhoto photoID: Photo.ID) -> String? {
+        asset(photoID).flatMap(videoResource)?.filename
+    }
+
+    func readVideo(
+        ofPhoto photoID: Photo.ID,
+        usingNetwork: Bool,
+        receive: @escaping @Sendable (Data) throws -> Void
+    ) -> AsyncThrowingStream<Double, any Error> {
+        read(asset(photoID).flatMap(videoResource), usingNetwork: usingNetwork, receive: receive)
+    }
+
     func createStill(
         ofPhoto originalID: Photo.ID,
         imageData: Data,
@@ -204,32 +216,67 @@ struct PhotosPhotoLibrary: PhotoLibrary {
         PHAssetResource.assetResources(for: asset).first { $0.type == .photo }
     }
 
+    private func videoResource(of asset: PHAsset) -> PHAssetResource? {
+        PHAssetResource.assetResources(for: asset).first { $0.type == .pairedVideo }
+    }
+
     private func readImageData(
         ofPhoto photoID: Photo.ID,
         usingNetwork: Bool
     ) -> AsyncThrowingStream<DownloadEvent, any Error> {
+        let received = ReceivedData()
+        let reading = read(asset(photoID).flatMap(imageResource), usingNetwork: usingNetwork) { received.data.append($0) }
+        return AsyncThrowingStream { continuation in
+            Task {
+                do {
+                    for try await fraction in reading {
+                        continuation.yield(.progress(fraction))
+                    }
+                    continuation.yield(.finished(received.data))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// Yields the fraction read so far, and ends without an error only after `receive` got all of the resource's data.
+    private func read(
+        _ resource: PHAssetResource?,
+        usingNetwork: Bool,
+        receive: @escaping @Sendable (Data) throws -> Void
+    ) -> AsyncThrowingStream<Double, any Error> {
         AsyncThrowingStream { continuation in
-            guard let asset = asset(photoID), let resource = imageResource(of: asset) else {
+            guard let resource else {
                 continuation.finish(throwing: LibraryFailure.photoNotFound)
                 return
             }
             let options = PHAssetResourceRequestOptions()
             options.isNetworkAccessAllowed = usingNetwork
-            options.progressHandler = { continuation.yield(.progress($0)) }
+            options.progressHandler = { continuation.yield($0) }
             let expectedSize = resource.dataSize ?? 0
-            let received = ReceivedData()
-            PHAssetResourceManager.default().requestData(for: resource, options: options) { chunk in
-                received.data.append(chunk)
+            let received = ReceivedCount()
+            let manager = PHAssetResourceManager.default()
+            let request = manager.requestData(for: resource, options: options) { chunk in
+                guard !received.hasFailed else { return }
+                do {
+                    try receive(chunk)
+                    received.count += chunk.count
+                } catch {
+                    received.hasFailed = true
+                    continuation.finish(throwing: error)
+                }
             } completionHandler: { error in
                 if let error {
                     continuation.finish(throwing: libraryError(for: error))
-                } else if received.data.count < expectedSize {
+                } else if received.count < expectedSize {
                     continuation.finish(throwing: LibraryFailure.incompleteData)
                 } else {
-                    continuation.yield(.finished(received.data))
                     continuation.finish()
                 }
             }
+            continuation.onTermination = { _ in manager.cancelDataRequest(request) }
         }
     }
 
@@ -326,6 +373,11 @@ private final class ReceivedData: @unchecked Sendable {
     var data = Data()
 }
 
+private final class ReceivedCount: @unchecked Sendable {
+    var count = 0
+    var hasFailed = false
+}
+
 private enum LibraryFailure: LocalizedError {
     case photoNotFound
     case incompleteData
@@ -335,7 +387,7 @@ private enum LibraryFailure: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .photoNotFound: "The photo is no longer in Photos."
-        case .incompleteData: "Photos returned incomplete image data."
+        case .incompleteData: "Photos returned incomplete data."
         case .albumNotWritable: "One of its albums can't be changed."
         case .stillNotIdentified: "Photos didn't say which photo it created."
         }

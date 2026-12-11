@@ -136,6 +136,14 @@ public protocol PhotoLibrary {
     func isImageDownloaded(ofPhoto photoID: Photo.ID) async -> Bool?
     /// Downloads the photo's unmodified image data from iCloud, without its video.
     func downloadImageData(ofPhoto photoID: Photo.ID) -> AsyncThrowingStream<DownloadEvent, any Error>
+    func videoFilename(ofPhoto photoID: Photo.ID) -> String?
+    /// Passes the photo's unmodified video to `receive` in order, one chunk at a time, and yields the fraction
+    /// read so far. Ends without an error only after all of it was received. Ends with any error `receive` throws.
+    func readVideo(
+        ofPhoto photoID: Photo.ID,
+        usingNetwork: Bool,
+        receive: @escaping @Sendable (Data) throws -> Void
+    ) -> AsyncThrowingStream<Double, any Error>
     /// Adds a photo made only from `imageData`, with the original's details and next to it in each album.
     /// The date comes from the image data itself, as Photos reads it.
     /// Passes the still's identifier to `willCreate` before the still can exist. If that throws, no still is made.

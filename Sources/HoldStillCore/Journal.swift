@@ -3,6 +3,8 @@ import Foundation
 struct JournalEntry: Codable {
     enum State: String, Codable {
         case planned
+        /// Only if an export was required.
+        case exported
         /// Recorded just before Photos is asked to save the still, so the still may not exist.
         case stillCreated
         case verified
@@ -14,8 +16,10 @@ struct JournalEntry: Codable {
     let originalID: Photo.ID
     var state: State
     var stillID: Photo.ID?
+    /// Recorded just before the export gets its final name, so the export may not exist.
+    var export: Export?
 
-    var isValid: Bool { state == .planned || stillID != nil }
+    var isValid: Bool { state == .planned || state == .exported || stillID != nil }
 }
 
 enum JournalError: LocalizedError {
@@ -70,9 +74,18 @@ final class Journal {
     func entry(for originalID: Photo.ID) -> JournalEntry? { entries[originalID] }
 
     /// Returns once the entry is safely on disk.
-    func record(_ state: JournalEntry.State, _ originalID: Photo.ID, stillID: Photo.ID? = nil) throws {
+    func record(
+        _ state: JournalEntry.State,
+        _ originalID: Photo.ID,
+        stillID: Photo.ID? = nil,
+        export: Export? = nil
+    ) throws {
+        let current = entries[originalID]
         let entry = JournalEntry(
-            originalID: originalID, state: state, stillID: stillID ?? entries[originalID]?.stillID
+            originalID: originalID,
+            state: state,
+            stillID: stillID ?? current?.stillID,
+            export: export ?? current?.export
         )
         do {
             try save(entry)
@@ -101,19 +114,11 @@ final class Journal {
     private func save(_ entry: JournalEntry) throws {
         let new = folder.appending(path: ".new")
         try JSONEncoder().encode(entry).write(to: new)
-        try flush(new)
+        try new.flushToDisk()
         guard rename(new.path, folder.appending(path: fileName(for: entry.originalID)).path) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            throw POSIXError.last
         }
-        try flush(folder)
-    }
-
-    /// Waits until a file or folder would survive a power failure.
-    private func flush(_ url: URL) throws {
-        let file = open(url.path, O_RDONLY | O_CLOEXEC)
-        guard file >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        defer { close(file) }
-        guard fcntl(file, F_FULLFSYNC) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        try folder.flushToDisk()
     }
 
     private func fileName(for originalID: Photo.ID) -> String {

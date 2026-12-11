@@ -11,6 +11,8 @@ enum ConversionFailure: Error {
     case offline
     case downloadFailed(String)
     case albumsUnreadable
+    case exportFailed(String)
+    case exportNotVerified
     case stillNotCreated(String)
     case notVerified(VerificationProblem)
     /// Hold Still made a still earlier, but it's gone and the user didn't want another.
@@ -52,6 +54,9 @@ struct Summary {
     var notStarted = 0
     var reorderedAlbums: [Album] = []
     var deletionProblem: DeletionProblem?
+    /// The folder that originals were exported to.
+    var exportFolder: URL?
+    var isExportFolderLost = false
 }
 
 struct Conversion {
@@ -59,21 +64,27 @@ struct Conversion {
     private let interface: CommandLineInterface
     private let journal: Journal
     private let remakingStillsOf: Set<Photo.ID>
+    private let exporter: Exporter?
     private let reader: ImageReader
     private let verifier: Verifier
     private var summary = Summary()
 
     /// `remakingStillsOf` names the originals that the user wants another still of, because the earlier one is gone.
+    /// Without an `exportFolder`, originals are deleted without an export.
     init(
         library: any PhotoLibrary,
         interface: CommandLineInterface,
         journal: Journal,
-        remakingStillsOf: Set<Photo.ID>
+        remakingStillsOf: Set<Photo.ID>,
+        exportFolder: ExportFolder?
     ) {
         self.library = library
         self.interface = interface
         self.journal = journal
         self.remakingStillsOf = remakingStillsOf
+        exporter = exportFolder.map {
+            Exporter(folder: $0, library: library, interface: interface, journal: journal)
+        }
         reader = ImageReader(library: library, interface: interface)
         verifier = Verifier(library: library, reader: reader)
     }
@@ -87,12 +98,17 @@ struct Conversion {
     }
 
     /// Stops after the first batch whose originals couldn't be deleted, so that no more stills pile up,
-    /// and as soon as progress can't be saved.
+    /// and as soon as progress can't be saved or the export folder is gone.
     mutating func run(_ photos: [SelectedPhoto], batchSize: Int) async -> Summary {
         for start in stride(from: 0, to: photos.count, by: batchSize) {
-            let end = min(start + batchSize, photos.count)
+            var end = min(start + batchSize, photos.count)
             var pairs: [Pair] = []
             for position in start..<end {
+                if let exporter, !exporter.folder.isAvailable {
+                    summary.isExportFolderLost = true
+                    end = position
+                    break
+                }
                 do {
                     if let pair = try await convert(photos[position], position: position + 1, total: photos.count) {
                         pairs.append(pair)
@@ -108,7 +124,7 @@ struct Conversion {
             }
             reportLostOrder(of: pairs)
             await deleteOriginals(of: pairs)
-            if summary.deletionProblem != nil {
+            if summary.deletionProblem != nil || summary.isExportFolderLost {
                 summary.notStarted = photos.count - end
                 break
             }
@@ -141,6 +157,16 @@ struct Conversion {
         }
         guard let image = await image(of: photo, name: name) else { return nil }
         let downloadedData = image.wasDownloaded ? image.data : nil
+
+        if let exporter {
+            do {
+                try await exporter.export(photo.id, filename: details.filename, imageData: image.data)
+                summary.exportFolder = exporter.folder.url
+            } catch let error as ConversionFailure {
+                fail(name, error, hasStill: existing != nil)
+                return nil
+            }
+        }
 
         let stillID: Photo.ID
         if let existing {
@@ -177,7 +203,9 @@ struct Conversion {
         details: PhotoDetails,
         inAlbums albumIDs: Set<Album.ID>
     ) async throws -> Photo.ID? {
-        try journal.record(.planned, photo.id)
+        if exporter == nil {
+            try journal.record(.planned, photo.id)
+        }
         do {
             return try await library.createStill(
                 ofPhoto: photo.id, imageData: imageData, details: details, inAlbums: albumIDs.sorted()
@@ -251,7 +279,7 @@ struct Conversion {
 
     private mutating func deleteOriginals(of pairs: [Pair]) async {
         guard !pairs.isEmpty else { return }
-        interface.showCheckingBeforeDeletion(pairs.count)
+        interface.showCheckingBeforeDeletion(pairs.count, withExports: exporter != nil)
         var verified: [Pair] = []
         for pair in pairs {
             if isReplaced(pair) {
@@ -268,6 +296,9 @@ struct Conversion {
         if case .notRecorded = summary.deletionProblem {
             summary.awaitingDeletion += verified.map(\.name)
             return
+        }
+        if let exporter {
+            verified = await pairsWithExports(verified, exporter)
         }
         guard !verified.isEmpty else { return }
 
@@ -286,6 +317,21 @@ struct Conversion {
             summary.deletionProblem = problem ?? .incomplete
         }
         recordDeletion(of: verified.filter(isReplaced))
+    }
+
+    private mutating func pairsWithExports(_ pairs: [Pair], _ exporter: Exporter) async -> [Pair] {
+        var exported: [Pair] = []
+        for pair in pairs {
+            if await exporter.hasVerifiedExport(pair.originalID) {
+                exported.append(pair)
+            } else {
+                fail(pair.name, .exportNotVerified, hasStill: true)
+            }
+        }
+        if exporter.folder.isAvailable { return exported }
+        summary.isExportFolderLost = true
+        exported.forEach { fail($0.name, .exportNotVerified, hasStill: true) }
+        return []
     }
 
     private mutating func recordDeletion(of pairs: [Pair]) {

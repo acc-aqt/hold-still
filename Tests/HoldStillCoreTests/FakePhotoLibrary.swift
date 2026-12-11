@@ -6,6 +6,7 @@ struct FakePhoto {
     var details: PhotoDetails
     var imageData: Data
     var resources: [PhotoResource]
+    var videoData: Data
     var videoSize: Int64?
 }
 
@@ -14,6 +15,7 @@ struct FakeError: Error {}
 /// A moment at which Hold Still is killed.
 enum CrashPoint: CaseIterable, Sendable {
     case readingImage
+    case readingVideo
     case beforeRecordingStill
     case beforeSavingStill
     case afterSavingStill
@@ -39,6 +41,13 @@ final class FakePhotoLibrary: PhotoLibrary {
     var failedDownloads: [String: any Error] = [:]
     var downloadProgress: [Double] = [1]
     private(set) var downloads: [String] = []
+    var unreadableVideos: [String: any Error] = [:]
+    var videosOnlyInICloud: Set<String> = []
+    var failedVideoDownloads: [String: any Error] = [:]
+    private(set) var videoReads: [String] = []
+    private(set) var videoDownloads: [String] = []
+    /// Runs when half of a video has been read.
+    var duringVideoRead: (String) -> Void = { _ in }
     var failsToCreateStillOf: Set<String> = []
     /// Originals whose stills Photos doesn't save, or saves but reports an error for, after saying which still it will be.
     var losesConnectionCreatingStillOf: Set<String> = []
@@ -62,9 +71,20 @@ final class FakePhotoLibrary: PhotoLibrary {
     /// Called when Hold Still is killed.
     var onCrash: () -> Void = {}
     let journalFolder = FileManager.default.temporaryDirectory.appending(path: "hold-still-tests/\(UUID())/Journal")
+    let exportFolder = URL(filePath: realpath(FileManager.default.temporaryDirectory.path, nil).map { String(cString: $0) }!)
+        .appending(path: "hold-still-tests/\(UUID())/Export folder")
     private var allAlbums: [Album] = []
 
-    deinit { try? FileManager.default.removeItem(at: journalFolder.deletingLastPathComponent()) }
+    init() {
+        try! FileManager.default.createDirectory(at: exportFolder, withIntermediateDirectories: true)
+    }
+
+    deinit {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: exportFolder.path)
+        for folder in [journalFolder, exportFolder] {
+            try? FileManager.default.removeItem(at: folder.deletingLastPathComponent())
+        }
+    }
 
     /// Never returns if Hold Still is killed at this point.
     private func pass(_ point: CrashPoint) async {
@@ -112,6 +132,7 @@ final class FakePhotoLibrary: PhotoLibrary {
             details: details ?? .plain(filename: "\(id).jpg"),
             imageData: imageData,
             resources: resources,
+            videoData: Data("video of \(id)".utf8),
             videoSize: videoSize
         )
     }
@@ -169,6 +190,36 @@ final class FakePhotoLibrary: PhotoLibrary {
                 continuation.finish()
             }
         }
+    }
+
+    func videoFilename(ofPhoto photoID: String) -> String? { "\(photoID).MOV" }
+
+    func readVideo(
+        ofPhoto photoID: String,
+        usingNetwork: Bool,
+        receive: @escaping @Sendable (Data) throws -> Void
+    ) -> AsyncThrowingStream<Double, any Error> {
+        videoReads.append(photoID)
+        if usingNetwork { videoDownloads.append(photoID) }
+        nonisolated(unsafe) let library = self
+        nonisolated(unsafe) var isFinished = false
+        return AsyncThrowingStream(unfolding: {
+            if isFinished { return nil }
+            isFinished = true
+            try await library.deliverVideo(of: photoID, usingNetwork: usingNetwork, to: receive)
+            return 1
+        })
+    }
+
+    private func deliverVideo(of photoID: String, usingNetwork: Bool, to receive: (Data) throws -> Void) async throws {
+        if let error = unreadableVideos[photoID] { throw error }
+        if videosOnlyInICloud.contains(photoID), !usingNetwork { throw PhotoLibraryError.onlyInICloud }
+        guard let video = photos[photoID]?.videoData else { throw FakeError() }
+        try receive(video.prefix(video.count / 2))
+        duringVideoRead(photoID)
+        await pass(.readingVideo)
+        if let error = failedVideoDownloads[photoID], usingNetwork { throw error }
+        try receive(video.suffix(from: video.count / 2))
     }
 
     func createStill(

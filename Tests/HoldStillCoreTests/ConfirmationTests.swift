@@ -41,10 +41,11 @@ import Testing
     }
 
     @Test(arguments: ["n", "no", "unsure", "", "maybe"])
-    func notBeingSurelyUnderTheICloudLimitStopsTheRun(answer: String) async {
-        let output = await run(library, answers: "1", "y", answer)
+    func notBeingSurelyUnderTheICloudLimitRequiresAnExportFolder(answer: String) async {
+        let output = await run(library, answers: "1", "y", answer, "")
 
         #expect(output.contains("Are you under your iCloud storage limit?"))
+        #expect(output.contains("Export folder"))
         #expect(output.contains("Nothing was changed."))
         #expect(Set(library.photos.keys) == ["a"])
     }

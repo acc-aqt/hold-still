@@ -12,6 +12,12 @@ enum AlbumChoice {
     case cancelled
 }
 
+enum ExportChoice {
+    case notNeeded
+    case to(ExportFolder)
+    case cancelled
+}
+
 enum Ending {
     case accessDenied
     case accessLimited
@@ -20,7 +26,6 @@ enum Ending {
     case nothingSelected
     case nothingEligible
     case cancelled
-    case iCloudLimitNotConfirmed
     case journalUnusable(String)
     case finished(Summary)
 }
@@ -113,14 +118,42 @@ struct CommandLineInterface {
         return isYes(answer)
     }
 
-    func confirmUnderICloudLimit() -> Bool {
+    func askWhetherToExport() -> ExportChoice {
         show("""
 
         If your iCloud storage is over its limit, originals are deleted for good at once, without going to \
         Recently Deleted. If you don't use iCloud Photos, answer yes.
         """)
-        let answer = ask("Are you under your iCloud storage limit? [yes/no/unsure] ") ?? ""
-        return isYes(answer)
+        guard let answer = ask("Are you under your iCloud storage limit? [yes/no/unsure] ") else { return .cancelled }
+        return isYes(answer) ? .notNeeded : askForExportFolder()
+    }
+
+    private func askForExportFolder() -> ExportChoice {
+        show("""
+
+        To continue, choose a folder to export the originals to. Each image and video is copied there and checked \
+        before its original is deleted. Videos stored only in iCloud are downloaded first.
+        """)
+        while let path = ask("Export folder (type its full path or drag it here, or press Return to cancel): ") {
+            if path.allSatisfy(\.isWhitespace) { break }
+            do {
+                let folder = try ExportFolder(typedPath: path)
+                show("Originals will be exported to: \(folder.url.path)")
+                return .to(folder)
+            } catch {
+                show(describe(error))
+            }
+        }
+        return .cancelled
+    }
+
+    private func describe(_ problem: ExportFolderProblem) -> String {
+        switch problem {
+        case .notAFullPath: "Enter a full path, such as: /Volumes/Backup/Originals"
+        case .notAFolder(let path): "There's no folder at: \(path)"
+        case .insidePhotosLibrary: "That folder is inside a Photos library. Choose another one."
+        case .notWritable(let reason): "Hold Still can't save files in that folder. \(reason)"
+        }
     }
 
     func confirmRemakingStills(of photos: [PhotoName]) -> Bool {
@@ -146,8 +179,9 @@ struct CommandLineInterface {
         terminal.write("\n")
     }
 
-    func showCheckingBeforeDeletion(_ stillCount: Int) {
-        show("\nChecking \(count(stillCount, "still")) again before deleting...")
+    func showCheckingBeforeDeletion(_ stillCount: Int, withExports: Bool) {
+        let exports = withExports ? " and \(count(stillCount, "export"))" : ""
+        show("\nChecking \(count(stillCount, "still"))\(exports) again before deleting...")
     }
 
     func showAskingToDelete(_ originalCount: Int) {
@@ -157,6 +191,13 @@ struct CommandLineInterface {
     private func show(_ summary: Summary) {
         if case .notRecorded(let reason) = summary.deletionProblem {
             show("\nHold Still stopped early. \(reason)")
+        }
+        if summary.isExportFolderLost {
+            show("""
+
+            Hold Still stopped early. The export folder can't be used any more. If it's on a drive, reconnect it. \
+            Then run Hold Still again and choose the same albums.
+            """)
         }
         show("""
 
@@ -199,6 +240,9 @@ struct CommandLineInterface {
             run Hold Still again to make a new one.
             """)
         }
+        if let folder = summary.exportFolder {
+            show("\nExported originals are in: \(folder.path)")
+        }
         if !summary.reorderedAlbums.isEmpty {
             let titles = summary.reorderedAlbums.map(\.title).joined(separator: ", ")
             show("\nAlbum order may have changed in: \(titles)")
@@ -228,11 +272,6 @@ struct CommandLineInterface {
             show("No eligible photos in the selected albums. Nothing was changed.")
         case .cancelled:
             show("\nCancelled. Nothing was changed.")
-        case .iCloudLimitNotConfirmed:
-            show("""
-            Nothing was changed. Over the limit, deleted photos can't be recovered from Recently Deleted.
-            Check your storage in System Settings > your name > iCloud, then run Hold Still again.
-            """)
         case .journalUnusable(let reason):
             show("Nothing was changed. \(reason)")
         case .finished(let summary):
@@ -256,6 +295,8 @@ struct CommandLineInterface {
         case .offline: "The original couldn't be downloaded from iCloud. Check your internet connection."
         case .downloadFailed(let reason): "The original couldn't be downloaded from iCloud. \(reason)"
         case .albumsUnreadable: "Its albums couldn't be read."
+        case .exportFailed(let reason): "It couldn't be exported. \(reason)"
+        case .exportNotVerified: "Its export couldn't be checked or differs from the original."
         case .stillNotCreated(let reason): "The still couldn't be created. \(reason)"
         case .notVerified(let problem): describe(problem)
         case .stillGone: "Its new still is no longer in Photos, and you chose not to make another."

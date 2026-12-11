@@ -25,22 +25,15 @@ struct ImageReader {
     }
 
     private func download(_ photoID: Photo.ID) async throws(ConversionFailure) -> Data {
-        var shownPercent = 0
-        interface.showDownloading(percent: shownPercent)
-        defer { interface.showDownloadEnded() }
+        let progress = DownloadProgress(interface: interface)
+        defer { progress.end() }
         do {
             for try await event in library.downloadImageData(ofPhoto: photoID) {
                 switch event {
                 case .finished(let data):
                     return data
-                case .progress(let fraction) where fraction.isFinite:
-                    let percent = Int(min(max(fraction, 0), 1) * 100)
-                    if percent != shownPercent {
-                        shownPercent = percent
-                        interface.showDownloading(percent: percent)
-                    }
-                case .progress:
-                    break
+                case .progress(let fraction):
+                    progress.show(fraction)
                 }
             }
         } catch PhotoLibraryError.networkError {
@@ -49,5 +42,28 @@ struct ImageReader {
             throw .downloadFailed(error.localizedDescription)
         }
         throw .downloadFailed("Photos ended the download early.")
+    }
+}
+
+final class DownloadProgress {
+    private let interface: CommandLineInterface
+    private var shownPercent = 0
+
+    init(interface: CommandLineInterface) {
+        self.interface = interface
+        interface.showDownloading(percent: shownPercent)
+    }
+
+    func show(_ fraction: Double) {
+        guard fraction.isFinite else { return }
+        let percent = Int(min(max(fraction, 0), 1) * 100)
+        if percent != shownPercent {
+            shownPercent = percent
+            interface.showDownloading(percent: percent)
+        }
+    }
+
+    func end() {
+        interface.showDownloadEnded()
     }
 }

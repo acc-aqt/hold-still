@@ -57,7 +57,12 @@ public struct RunEngine {
         }
         interface.showWarnings()
         guard interface.confirm() else { return .cancelled }
-        guard interface.confirmUnderICloudLimit() else { return .iCloudLimitNotConfirmed }
+        let exportFolder: ExportFolder?
+        switch interface.askWhetherToExport() {
+        case .notNeeded: exportFolder = nil
+        case .to(let folder): exportFolder = folder
+        case .cancelled: return .cancelled
+        }
 
         let lost = photosWithLostStills(preview.photosToConvert, journal)
         let mayRemake = !lost.isEmpty && interface.confirmRemakingStills(of: lost.map(name))
@@ -66,7 +71,8 @@ public struct RunEngine {
             library: library,
             interface: interface,
             journal: journal,
-            remakingStillsOf: mayRemake ? Set(lost) : []
+            remakingStillsOf: mayRemake ? Set(lost) : [],
+            exportFolder: exportFolder
         )
         var summary = await conversion.run(preview.photosToConvert, batchSize: batchSize)
         for (reason, skipped) in preview.skipped {

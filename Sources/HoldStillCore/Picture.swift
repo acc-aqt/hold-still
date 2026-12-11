@@ -24,6 +24,11 @@ enum Picture {
         }
     }
 
+    static func filenameExtension(of data: Data) -> String {
+        let type = source(data).flatMap(CGImageSourceGetType).flatMap { UTType($0 as String) }
+        return type?.preferredFilenameExtension ?? "jpg"
+    }
+
     private static func source(_ data: Data) -> CGImageSource? {
         CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
     }
