@@ -1,6 +1,6 @@
 import Foundation
 
-enum VerificationProblem: Error, Equatable {
+enum VerificationProblem: Equatable {
     case originalChanged
     case originalUnreadable
     case stillMissing
@@ -33,7 +33,7 @@ struct Verifier {
     func problem(
         withStill stillID: Photo.ID,
         ofOriginal originalID: Photo.ID,
-        downloadedData: Data? = nil
+        downloadedData: Data?
     ) async -> VerificationProblem? {
         guard let original = library.photo(originalID), original.isLive, original.isDeletable,
               SkipReason(for: original) == nil,
