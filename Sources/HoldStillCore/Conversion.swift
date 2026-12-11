@@ -50,7 +50,10 @@ struct Summary {
     var converted = 0
     var skipped: [SkipReason: Int] = [:]
     var failed: [FailedPhoto] = []
+    /// Originals with stills that this run tried to delete, or was about to.
     var awaitingDeletion: [PhotoName] = []
+    /// Originals with stills from earlier runs that this run didn't get to.
+    var notReached: [PhotoName] = []
     var notStarted = 0
     var reorderedAlbums: [Album] = []
     var deletionProblem: DeletionProblem?
@@ -125,22 +128,32 @@ struct Conversion {
                     }
                 } catch let error as ShortOfSpace {
                     shortDisks.formUnion(error.roles)
-                    summary.notStarted += 1
+                    leaveForAnotherRun([photo])
                 } catch {
                     let name = PhotoName(library.details(ofPhoto: photo.id))
                     fail(name, .notRecorded, hasStill: existingStill(of: photo.id) != nil)
                     summary.awaitingDeletion += pairs.map(\.name)
                     summary.deletionProblem = .notRecorded(error.localizedDescription)
-                    summary.notStarted += pending.count
+                    leaveForAnotherRun(pending)
                     return summary
                 }
             }
             reportLostOrder(of: pairs)
             await deleteOriginals(of: pairs)
         }
-        summary.notStarted += pending.count
+        leaveForAnotherRun(pending)
         summary.shortages = space.describe(shortDisks)
         return summary
+    }
+
+    private mutating func leaveForAnotherRun(_ photos: [SelectedPhoto]) {
+        for photo in photos {
+            if existingStill(of: photo.id) != nil, library.photo(photo.id) != nil {
+                summary.notReached.append(PhotoName(library.details(ofPhoto: photo.id)))
+            } else {
+                summary.notStarted += 1
+            }
+        }
     }
 
     private mutating func isExportFolderLost() -> Bool {

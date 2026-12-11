@@ -268,7 +268,7 @@ struct CommandLineInterface {
           Converted: \(summary.converted)
           Skipped: \(summary.skipped.values.reduce(0, +))
           Failed: \(summary.failed.count)
-          Awaiting deletion: \(summary.awaitingDeletion.count)
+          Awaiting deletion: \(summary.awaitingDeletion.count + summary.notReached.count)
         """)
         if summary.notStarted > 0 {
             show("  Not started: \(summary.notStarted)")
@@ -287,13 +287,9 @@ struct CommandLineInterface {
                 show("  \(describe(photo.name)): \(describe(photo.failure))\(extra)")
             }
         }
-        if !summary.awaitingDeletion.isEmpty {
-            show("\nAwaiting deletion. \(explain(summary.deletionProblem)) Both the original and its new still are in Photos:")
-            for photo in summary.awaitingDeletion {
-                show("  \(describe(photo))")
-            }
-        }
-        if !summary.awaitingDeletion.isEmpty {
+        showAwaitingDeletion(summary.awaitingDeletion, because: explain(summary.deletionProblem))
+        showAwaitingDeletion(summary.notReached, because: "Hold Still didn't get to these originals in this run.")
+        if !summary.awaitingDeletion.isEmpty || !summary.notReached.isEmpty {
             show("\nTo finish, run Hold Still again and choose the same albums.")
         }
         if summary.failed.contains(where: \.hasStill) {
@@ -320,6 +316,12 @@ struct CommandLineInterface {
             emptying it ends your chance to recover the originals.
             """)
         }
+    }
+
+    private func showAwaitingDeletion(_ photos: [PhotoName], because reason: String) {
+        if photos.isEmpty { return }
+        show("\nAwaiting deletion. \(reason) Both the original and its new still are in Photos:")
+        photos.forEach { show("  \(describe($0))") }
     }
 
     func show(_ ending: Ending) {

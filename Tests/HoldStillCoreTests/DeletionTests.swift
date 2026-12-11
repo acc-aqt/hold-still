@@ -31,6 +31,38 @@ import Testing
         #expect(!output.contains("Space returns"))
     }
 
+    @Test func photosNotReachedThatAlreadyHaveStillsAreAwaitingDeletion() async {
+        library.deletionError = PhotoLibraryError.cancelled
+        _ = await run(library, batchSize: 2, answers: "1", "y", "y")
+
+        let output = await run(library, batchSize: 1, answers: "1", "y", "y")
+
+        #expect(library.deletionRequests == [["a", "b"], ["a"]])
+        #expect(output.contains("Awaiting deletion: 2\n"))
+        #expect(output.contains("Not started: 3\n"))
+        let cancelled = output.firstRange(of: "Awaiting deletion. The deletion was cancelled.")
+        let notReached = output.firstRange(of: "Awaiting deletion. Hold Still didn't get to these originals in this run.")
+        guard let cancelled, let notReached else {
+            Issue.record("Both reasons should be shown")
+            return
+        }
+        #expect(output[cancelled.upperBound..<notReached.lowerBound].contains("  a.jpg"))
+        #expect(!output[cancelled.upperBound..<notReached.lowerBound].contains("  b.jpg"))
+        #expect(output[notReached.upperBound...].contains("  b.jpg"))
+    }
+
+    /// The delete prompt of a killed run can be confirmed late.
+    @Test func anOriginalDeletedMeanwhileIsNotAwaitingDeletion() async {
+        library.deletionError = PhotoLibraryError.cancelled
+        _ = await run(library, batchSize: 2, answers: "1", "y", "y")
+        library.duringDeletion = { [library] in library.remove("b") }
+
+        let output = await run(library, batchSize: 1, answers: "1", "y", "y")
+
+        #expect(output.contains("Awaiting deletion: 1\n"))
+        #expect(!output.contains("Hold Still didn't get to"))
+    }
+
     @Test func anyOtherDeletionErrorKeepsTheOriginalsAndStops() async {
         library.deletionError = FakeError()
 

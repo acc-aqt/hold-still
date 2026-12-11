@@ -178,6 +178,29 @@ private let gigabyte: Int64 = 1_000_000_000
         #expect(library.photos["a"] != nil)
     }
 
+    /// The space runs out either before the batch is chosen or while it's converted.
+    @Test(arguments: [true, false])
+    func aStillThatDoesNotFitToBeCheckedLeavesItsOriginalAwaitingDeletion(isFullAtTheStart: Bool) async {
+        library.deletionError = PhotoLibraryError.cancelled
+        _ = await run(library, batchSize: 2, answers: "1", "y", "y")
+        library.deletionError = nil
+        library.onlyInICloud = ["still of b"]
+        if isFullAtTheStart {
+            disks.free["library"] = 5 * gigabyte
+        } else {
+            library.onPassing[.readingImage] = { [disks] in disks.free["library"] = 5 * gigabyte }
+        }
+
+        let output = await run(library, answers: "1", "y", "y")
+
+        #expect(Set(library.photos.keys) == ["still of a", "b", "still of b", "c", "d"])
+        #expect(output.contains("Converted: 1\n"))
+        #expect(output.contains("Awaiting deletion: 1\n"))
+        #expect(output.contains("Not started: 2\n"))
+        #expect(output.contains("Hold Still didn't get to these originals in this run."))
+        #expect(!output.contains("Photos didn't delete these originals."))
+    }
+
     @Test func exportsOnTheLibraryDiskShareItsSpace() async {
         disks.free["library"] = 11 * gigabyte
 
