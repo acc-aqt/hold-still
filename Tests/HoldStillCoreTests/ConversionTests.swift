@@ -101,20 +101,6 @@ import Testing
         #expect(!output.contains("Album order"))
     }
 
-    @Test func skipsPhotosStoredOnlyInICloud() async {
-        library.addPhoto("a")
-        library.addPhoto("b")
-        library.addAlbum("Trip", photos: ["a", "b"])
-        library.unreadable["a"] = PhotoLibraryError.onlyInICloud
-
-        let output = await run(library, answers: "1", "y", "y")
-
-        #expect(Set(library.photos.keys) == ["a", "still of b"])
-        #expect(output.contains("Skipped: 1\n"))
-        #expect(output.contains("Stored only in iCloud: 1 photo\n"))
-        #expect(output.contains("Failed: 0\n"))
-    }
-
     @Test func skipsPhotosThatAStillCannotReplace() async {
         library.addPhoto("raw", resources: [.image, .liveVideo, .other])
         library.addPhoto("png", imageData: TestImage.png)

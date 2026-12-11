@@ -201,6 +201,8 @@ struct CommandLineInterface {
     private func describe(_ failure: ConversionFailure) -> String {
         switch failure {
         case .originalUnreadable(let reason): "The original couldn't be read. \(reason)"
+        case .offline: "The original couldn't be downloaded from iCloud. Check your internet connection."
+        case .downloadFailed(let reason): "The original couldn't be downloaded from iCloud. \(reason)"
         case .albumsUnreadable: "Its albums couldn't be read."
         case .stillNotCreated(let reason): "The still couldn't be created. \(reason)"
         case .notVerified(let problem): describe(problem)
@@ -281,7 +283,6 @@ struct CommandLineInterface {
         case .bounce: "Bounce"
         case .longExposure: "Long Exposure"
         case .unknownEffect: "Unrecognized Live effect"
-        case .onlyInICloud: "Stored only in iCloud"
         case .notDeletable: "Photos doesn't allow deleting"
         case .unsupported: "Format that can't be converted and checked safely"
         }

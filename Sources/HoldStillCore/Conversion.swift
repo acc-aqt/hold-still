@@ -8,6 +8,8 @@ struct SelectedPhoto {
 
 enum ConversionFailure: Error {
     case originalUnreadable(String)
+    case offline
+    case downloadFailed(String)
     case albumsUnreadable
     case stillNotCreated(String)
     case notVerified(VerificationProblem)
@@ -45,19 +47,23 @@ struct Summary {
 struct Conversion {
     private let library: any PhotoLibrary
     private let interface: CommandLineInterface
+    private let reader: ImageReader
     private let verifier: Verifier
     private var summary = Summary()
 
     init(library: any PhotoLibrary, interface: CommandLineInterface) {
         self.library = library
         self.interface = interface
-        verifier = Verifier(library: library)
+        reader = ImageReader(library: library)
+        verifier = Verifier(library: library, reader: reader)
     }
 
     private struct Pair {
         let originalID: Photo.ID
         let stillID: Photo.ID
         let name: PhotoName
+        /// The original's image data, if it had to be downloaded.
+        let downloadedData: Data?
     }
 
     /// Stops after the first batch whose originals couldn't be deleted, so that no more stills pile up.
@@ -98,23 +104,26 @@ struct Conversion {
             fail(name, .albumsUnreadable, hasStill: false)
             return nil
         }
-        guard let imageData = await imageData(of: photo, name: name) else { return nil }
+        guard let image = await image(of: photo, name: name) else { return nil }
+        let downloadedData = image.wasDownloaded ? image.data : nil
 
         let stillID: Photo.ID
         do {
             stillID = try await library.createStill(
-                ofPhoto: photo.id, imageData: imageData, details: details, inAlbums: albumIDs.sorted()
+                ofPhoto: photo.id, imageData: image.data, details: details, inAlbums: albumIDs.sorted()
             )
         } catch {
             fail(name, .stillNotCreated(error.localizedDescription), hasStill: false)
             return nil
         }
         await matchDate(ofStill: stillID, to: details)
-        if let problem = await verifier.problem(withStill: stillID, ofOriginal: photo.id) {
+        if let problem = await verifier.problem(
+            withStill: stillID, ofOriginal: photo.id, downloadedData: downloadedData
+        ) {
             fail(name, .notVerified(problem), hasStill: true)
             return nil
         }
-        return Pair(originalID: photo.id, stillID: stillID, name: name)
+        return Pair(originalID: photo.id, stillID: stillID, name: name, downloadedData: downloadedData)
     }
 
     private func skipReason(for photo: Photo) -> SkipReason? {
@@ -129,17 +138,15 @@ struct Conversion {
         return isPlain ? nil : .unsupported
     }
 
-    private mutating func imageData(of photo: SelectedPhoto, name: PhotoName) async -> Data? {
+    private mutating func image(of photo: SelectedPhoto, name: PhotoName) async -> ReadImage? {
         do {
-            let data = try await library.imageData(ofPhoto: photo.id)
-            if Picture.canCompare(data) {
-                return data
+            let image = try await reader.read(photo.id)
+            if Picture.canCompare(image.data) {
+                return image
             }
             summary.skipped[.unsupported, default: 0] += 1
-        } catch PhotoLibraryError.onlyInICloud {
-            summary.skipped[.onlyInICloud, default: 0] += 1
         } catch {
-            fail(name, .originalUnreadable(error.localizedDescription), hasStill: false)
+            fail(name, error, hasStill: false)
         }
         return nil
     }
@@ -180,7 +187,9 @@ struct Conversion {
         interface.showCheckingBeforeDeletion(pairs.count)
         var verified: [Pair] = []
         for pair in pairs {
-            if let problem = await verifier.problem(withStill: pair.stillID, ofOriginal: pair.originalID) {
+            if let problem = await verifier.problem(
+                withStill: pair.stillID, ofOriginal: pair.originalID, downloadedData: pair.downloadedData
+            ) {
                 fail(pair.name, .notVerified(problem), hasStill: true)
             } else {
                 verified.append(pair)

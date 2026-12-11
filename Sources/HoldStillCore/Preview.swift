@@ -4,7 +4,6 @@ enum SkipReason: CaseIterable {
     case bounce
     case longExposure
     case unknownEffect
-    case onlyInICloud
     case notDeletable
     case unsupported
 

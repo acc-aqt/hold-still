@@ -21,6 +21,10 @@ final class FakePhotoLibrary: PhotoLibrary {
 
     /// Photos whose image data can't be read, and why.
     var unreadable: [String: any Error] = [:]
+    /// Photos whose image data isn't on this Mac. Downloading doesn't change that, because Photos may not keep the data.
+    var onlyInICloud: Set<String> = []
+    var failedDownloads: [String: any Error] = [:]
+    private(set) var downloads: [String] = []
     var failsToCreateStillOf: Set<String> = []
     var photosWithUnreportedAlbums: Set<String> = []
     var failsToSetDate = false
@@ -105,8 +109,23 @@ final class FakePhotoLibrary: PhotoLibrary {
 
     func imageData(ofPhoto photoID: String) async throws -> Data {
         if let error = unreadable[photoID] { throw error }
+        if onlyInICloud.contains(photoID) { throw PhotoLibraryError.onlyInICloud }
         guard let photo = photos[photoID] else { throw FakeError() }
         return photo.imageData
+    }
+
+    func downloadImageData(ofPhoto photoID: String) -> AsyncThrowingStream<DownloadEvent, any Error> {
+        downloads.append(photoID)
+        return AsyncThrowingStream { continuation in
+            continuation.yield(.progress(0.5))
+            if let error = failedDownloads[photoID] {
+                continuation.finish(throwing: error)
+            } else {
+                continuation.yield(.progress(1))
+                continuation.yield(.finished(photos[photoID]!.imageData))
+                continuation.finish()
+            }
+        }
     }
 
     func createStill(

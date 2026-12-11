@@ -35,8 +35,9 @@ struct Mishap: CustomTestStringConvertible, Sendable {
         Mishap(name: "still unreadable", report: "The still couldn't be read for checking.") {
             $0.unreadable["still of bad"] = FakeError()
         },
-        Mishap(name: "still only in iCloud", report: "The still couldn't be read for checking.") {
-            $0.unreadable["still of bad"] = PhotoLibraryError.onlyInICloud
+        Mishap(name: "still can't be downloaded", report: "The still couldn't be read for checking.") {
+            $0.onlyInICloud = ["still of bad"]
+            $0.failedDownloads["still of bad"] = FakeError()
         },
         Mishap(name: "album missing", report: "The still isn't in all of the original's albums.") {
             $0.addAlbum("Best", photos: ["bad"])
