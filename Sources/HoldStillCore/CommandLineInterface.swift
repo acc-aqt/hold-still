@@ -183,14 +183,14 @@ struct CommandLineInterface {
     func showSpaceForOnly(_ fittingCount: Int, of total: Int) {
         show("""
         There may be enough free space for only \(fittingCount) of the \(count(total, "photo")). Hold Still keeps \
-        at least 5 GB free, so it may stop before the end. You can then make space and continue.
+        at least \(bytes(SpaceGuard.minimumFree)) free, so it may stop before the end. You can then make space and continue.
         """)
     }
 
     private func show(_ shortages: [DiskShortage]) {
         show("""
 
-        There isn't enough free space to continue. Hold Still keeps at least 5 GB free on each disk it uses.
+        There isn't enough free space to continue. Hold Still keeps at least \(bytes(SpaceGuard.minimumFree)) free on each disk it uses.
         """)
         for shortage in shortages {
             let disk = shortage.diskName

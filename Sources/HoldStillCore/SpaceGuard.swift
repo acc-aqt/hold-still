@@ -34,7 +34,7 @@ struct ShortOfSpace: Error {
 
 /// Keeps space free on the disks that hold the photo library and the exports.
 struct SpaceGuard {
-    private static let minimumFree: Int64 = 5_000_000_000
+    static let minimumFree: Int64 = 5_000_000_000
     /// Well above the size of any usual Live Photo's image or video.
     private static let assumedFileSize: Int64 = 100_000_000
 
