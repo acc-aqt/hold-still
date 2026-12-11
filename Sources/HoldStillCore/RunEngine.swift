@@ -3,12 +3,20 @@ import Foundation
 public struct RunEngine {
     private let library: any PhotoLibrary
     private let interface: CommandLineInterface
+    private let disks: any Disks
     private let journalFolder: URL
     private let batchSize: Int
 
     /// Each batch of originals is deleted with one prompt from macOS.
-    public init(library: any PhotoLibrary, terminal: any Terminal, journalFolder: URL, batchSize: Int = 50) {
+    public init(
+        library: any PhotoLibrary,
+        terminal: any Terminal,
+        disks: any Disks,
+        journalFolder: URL,
+        batchSize: Int = 50
+    ) {
         self.library = library
+        self.disks = disks
         self.journalFolder = journalFolder
         self.batchSize = batchSize
         interface = CommandLineInterface(terminal: terminal)
@@ -57,28 +65,58 @@ public struct RunEngine {
         }
         interface.showWarnings()
         guard interface.confirm() else { return .cancelled }
-        let exportFolder: ExportFolder?
+        let exporter: Exporter?
         switch interface.askWhetherToExport() {
-        case .notNeeded: exportFolder = nil
-        case .to(let folder): exportFolder = folder
+        case .notNeeded: exporter = nil
+        case .to(let folder):
+            exporter = Exporter(folder: folder, library: library, interface: interface, journal: journal)
         case .cancelled: return .cancelled
         }
+        guard let libraryDisk = chooseLibraryDisk() else { return .cancelled }
 
         let lost = photosWithLostStills(preview.photosToConvert, journal)
         let mayRemake = !lost.isEmpty && interface.confirmRemakingStills(of: lost.map(name))
+
+        let photos = preview.photosToConvert
+        let space = SpaceGuard(
+            library: library,
+            journal: journal,
+            exporter: exporter,
+            disks: disks,
+            libraryDisk: libraryDisk,
+            exportDisk: exporter.map { disks.disk(holding: $0.folder.url) }
+        )
+        interface.showCheckingSpace()
+        var needs: [Photo.ID: SpaceNeed] = [:]
+        for photo in photos {
+            needs[photo.id] = await space.need(for: photo.id)
+        }
+        let (fitting, short) = space.fitting(photos, needs: needs, limit: photos.count)
+        if fitting.isEmpty {
+            return .notEnoughSpace(space.describe(short))
+        }
+        if fitting.count < photos.count {
+            interface.showSpaceForOnly(fitting.count, of: photos.count)
+        }
 
         var conversion = Conversion(
             library: library,
             interface: interface,
             journal: journal,
             remakingStillsOf: mayRemake ? Set(lost) : [],
-            exportFolder: exportFolder
+            exporter: exporter,
+            space: space
         )
-        var summary = await conversion.run(preview.photosToConvert, batchSize: batchSize)
+        var summary = await conversion.run(photos, needs: needs, batchSize: batchSize)
         for (reason, skipped) in preview.skipped {
             summary.skipped[reason, default: 0] += skipped.photoCount
         }
         return .finished(summary)
+    }
+
+    private func chooseLibraryDisk() -> Disk? {
+        let possible = disks.possibleLibraryDisks()
+        return possible.count == 1 ? possible[0] : interface.chooseLibraryDisk(from: possible)
     }
 
     /// Finds what the user, or a deletion that was confirmed late, did to unfinished photos since the last run.

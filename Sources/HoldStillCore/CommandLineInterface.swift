@@ -26,6 +26,7 @@ enum Ending {
     case nothingSelected
     case nothingEligible
     case cancelled
+    case notEnoughSpace([DiskShortage])
     case journalUnusable(String)
     case finished(Summary)
 }
@@ -101,7 +102,7 @@ struct CommandLineInterface {
         show("""
 
         Before you continue:
-        - This early version doesn't check that your disk has enough free space. Use it only on disposable photos.
+        - Hold Still hasn't been fully tested yet. Use it only on disposable photos.
         - Each Live Photo is replaced by a new still. "Date added" and the names on faces will be lost.
         - Titles may be lost.
         - With iCloud Photos, the originals are deleted from all your devices.
@@ -154,6 +155,68 @@ struct CommandLineInterface {
         case .insidePhotosLibrary: "That folder is inside a Photos library. Choose another one."
         case .notWritable(let reason): "Hold Still can't save files in that folder. \(reason)"
         }
+    }
+
+    func chooseLibraryDisk(from disks: [Disk]) -> Disk? {
+        show("""
+
+        Which disk holds your photo library? If you aren't sure, look in Photos > Settings > General.
+        """)
+        for (index, disk) in disks.enumerated() {
+            show("  \(index + 1). \(disk.name)")
+        }
+        while let answer = ask("Disk number: ") {
+            if let number = Int(answer.trimmingCharacters(in: .whitespaces)), (1...disks.count).contains(number) {
+                return disks[number - 1]
+            }
+            show("Enter a number between 1 and \(disks.count).")
+        }
+        return nil
+    }
+
+    func showCheckingSpace() {
+        show("\nChecking free space...")
+    }
+
+    func showSpaceForOnly(_ fittingCount: Int, of total: Int) {
+        show("""
+        There may be enough free space for only \(fittingCount) of the \(count(total, "photo")). Hold Still keeps \
+        at least 5 GB free, so it may stop before the end. You can then make space and continue.
+        """)
+    }
+
+    private func show(_ shortages: [DiskShortage]) {
+        show("""
+
+        There isn't enough free space to continue. Hold Still keeps at least 5 GB free on each disk it uses.
+        """)
+        for shortage in shortages {
+            let disk = shortage.diskName
+            let state = shortage.free.map { "\(disk) has \(bytes($0)) free." }
+                ?? "Hold Still couldn't check the free space on \(disk)."
+            switch shortage.role {
+            case .library:
+                show("""
+
+                \(state) Your photo library is on this disk. To make space, empty Recently Deleted in Photos. Check \
+                your new stills first: emptying it ends your chance to recover those originals.
+                """)
+                if shortage.isSharedWithExports {
+                    show("The export folder is on the same disk. You can also free up other space there.")
+                } else {
+                    show("If that isn't enough, free up other space on the disk.")
+                }
+            case .export:
+                show("\n\(state) Free up space there, or choose an export folder on another disk.")
+            }
+        }
+        show("""
+
+        Finder may show more free space, because it counts space that macOS could still clear. Space you free can \
+        take a while to become available.
+
+        Then run Hold Still again and choose the same albums.
+        """)
     }
 
     func confirmRemakingStills(of photos: [PhotoName]) -> Bool {
@@ -243,6 +306,9 @@ struct CommandLineInterface {
         if let folder = summary.exportFolder {
             show("\nExported originals are in: \(folder.path)")
         }
+        if !summary.shortages.isEmpty {
+            show(summary.shortages)
+        }
         if !summary.reorderedAlbums.isEmpty {
             let titles = summary.reorderedAlbums.map(\.title).joined(separator: ", ")
             show("\nAlbum order may have changed in: \(titles)")
@@ -272,6 +338,9 @@ struct CommandLineInterface {
             show("No eligible photos in the selected albums. Nothing was changed.")
         case .cancelled:
             show("\nCancelled. Nothing was changed.")
+        case .notEnoughSpace(let shortages):
+            show(shortages)
+            show("Nothing was changed.")
         case .journalUnusable(let reason):
             show("Nothing was changed. \(reason)")
         case .finished(let summary):

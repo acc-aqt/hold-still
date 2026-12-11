@@ -57,6 +57,8 @@ struct Summary {
     /// The folder that originals were exported to.
     var exportFolder: URL?
     var isExportFolderLost = false
+    /// The disks that were too full to convert every photo.
+    var shortages: [DiskShortage] = []
 }
 
 struct Conversion {
@@ -65,26 +67,27 @@ struct Conversion {
     private let journal: Journal
     private let remakingStillsOf: Set<Photo.ID>
     private let exporter: Exporter?
+    private let space: SpaceGuard
     private let reader: ImageReader
     private let verifier: Verifier
     private var summary = Summary()
 
     /// `remakingStillsOf` names the originals that the user wants another still of, because the earlier one is gone.
-    /// Without an `exportFolder`, originals are deleted without an export.
+    /// Without an `exporter`, originals are deleted without an export.
     init(
         library: any PhotoLibrary,
         interface: CommandLineInterface,
         journal: Journal,
         remakingStillsOf: Set<Photo.ID>,
-        exportFolder: ExportFolder?
+        exporter: Exporter?,
+        space: SpaceGuard
     ) {
         self.library = library
         self.interface = interface
         self.journal = journal
         self.remakingStillsOf = remakingStillsOf
-        exporter = exportFolder.map {
-            Exporter(folder: $0, library: library, interface: interface, journal: journal)
-        }
+        self.exporter = exporter
+        self.space = space
         reader = ImageReader(library: library, interface: interface)
         verifier = Verifier(library: library, reader: reader)
     }
@@ -99,37 +102,52 @@ struct Conversion {
 
     /// Stops after the first batch whose originals couldn't be deleted, so that no more stills pile up,
     /// and as soon as progress can't be saved or the export folder is gone.
-    mutating func run(_ photos: [SelectedPhoto], batchSize: Int) async -> Summary {
-        for start in stride(from: 0, to: photos.count, by: batchSize) {
-            var end = min(start + batchSize, photos.count)
+    /// Each batch holds only as many photos as `needs` says will fit. A photo that turns out not to fit after all
+    /// is left for another run.
+    mutating func run(_ photos: [SelectedPhoto], needs: [Photo.ID: SpaceNeed], batchSize: Int) async -> Summary {
+        var pending = photos
+        var shortDisks: Set<DiskRole> = []
+        while !pending.isEmpty, summary.deletionProblem == nil, !isExportFolderLost() {
+            let (batch, short) = space.fitting(pending, needs: needs, limit: batchSize)
+            if batch.isEmpty {
+                shortDisks.formUnion(short)
+                break
+            }
             var pairs: [Pair] = []
-            for position in start..<end {
-                if let exporter, !exporter.folder.isAvailable {
-                    summary.isExportFolderLost = true
-                    end = position
-                    break
-                }
+            for photo in batch {
+                if isExportFolderLost() { break }
+                pending.removeAll { $0.id == photo.id }
                 do {
-                    if let pair = try await convert(photos[position], position: position + 1, total: photos.count) {
+                    try space.check(await space.need(for: photo.id))
+                    let position = photos.count - pending.count
+                    if let pair = try await convert(photo, position: position, total: photos.count) {
                         pairs.append(pair)
                     }
+                } catch let error as ShortOfSpace {
+                    shortDisks.formUnion(error.roles)
+                    summary.notStarted += 1
                 } catch {
-                    let name = PhotoName(library.details(ofPhoto: photos[position].id))
-                    fail(name, .notRecorded, hasStill: existingStill(of: photos[position].id) != nil)
+                    let name = PhotoName(library.details(ofPhoto: photo.id))
+                    fail(name, .notRecorded, hasStill: existingStill(of: photo.id) != nil)
                     summary.awaitingDeletion += pairs.map(\.name)
                     summary.deletionProblem = .notRecorded(error.localizedDescription)
-                    summary.notStarted = photos.count - position - 1
+                    summary.notStarted += pending.count
                     return summary
                 }
             }
             reportLostOrder(of: pairs)
             await deleteOriginals(of: pairs)
-            if summary.deletionProblem != nil || summary.isExportFolderLost {
-                summary.notStarted = photos.count - end
-                break
-            }
         }
+        summary.notStarted += pending.count
+        summary.shortages = space.describe(shortDisks)
         return summary
+    }
+
+    private mutating func isExportFolderLost() -> Bool {
+        if let exporter, !exporter.folder.isAvailable {
+            summary.isExportFolderLost = true
+        }
+        return summary.isExportFolderLost
     }
 
     private mutating func convert(_ photo: SelectedPhoto, position: Int, total: Int) async throws -> Pair? {
@@ -160,7 +178,14 @@ struct Conversion {
 
         if let exporter {
             do {
-                try await exporter.export(photo.id, filename: details.filename, imageData: image.data)
+                if !(await exporter.hasVerifiedExport(photo.id)) {
+                    var need = await space.needForExport(of: photo.id, imageData: image.data)
+                    if existing == nil {
+                        need = need + space.needForStill(of: photo.id, imageData: image.data)
+                    }
+                    try space.check(need)
+                    try await exporter.export(photo.id, filename: details.filename, imageData: image.data)
+                }
                 summary.exportFolder = exporter.folder.url
             } catch let error as ConversionFailure {
                 fail(name, error, hasStill: existing != nil)
@@ -172,6 +197,7 @@ struct Conversion {
         if let existing {
             stillID = existing
         } else {
+            try space.check(space.needForStill(of: photo.id, imageData: image.data))
             guard let created = try await createStill(
                 of: photo, name: name, imageData: image.data, details: details, inAlbums: albumIDs
             ) else { return nil }

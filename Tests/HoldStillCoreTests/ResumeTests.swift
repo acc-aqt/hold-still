@@ -311,7 +311,9 @@ import Testing
 
     @Test func onlyOneRunCanBeActive() async {
         let terminal = ScriptedTerminal(answers: [])
-        let other = RunEngine(library: FakePhotoLibrary(), terminal: terminal, journalFolder: library.journalFolder)
+        let other = RunEngine(
+            library: FakePhotoLibrary(), terminal: terminal, disks: library.disks, journalFolder: library.journalFolder
+        )
         library.duringDeletion = { await other.run() }
 
         _ = await run(library, answers: "1", "y", "y")

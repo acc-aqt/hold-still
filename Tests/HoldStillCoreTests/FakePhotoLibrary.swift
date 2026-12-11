@@ -8,6 +8,7 @@ struct FakePhoto {
     var resources: [PhotoResource]
     var videoData: Data
     var videoSize: Int64?
+    var imageSize: Int64?
 }
 
 struct FakeError: Error {}
@@ -57,6 +58,8 @@ final class FakePhotoLibrary: PhotoLibrary {
     var failsToSetDate = false
     var putsStillsLast = false
     var albumsThatIgnoreStills: Set<String> = []
+    /// The space that each still takes, if it isn't what Photos reports for its original's image.
+    var sizeOfNewStills: Int64?
     /// Changes a still as Photos saves it.
     var alterStill: (inout FakePhoto) -> Void = { _ in }
     /// Runs after a still is saved.
@@ -70,10 +73,13 @@ final class FakePhotoLibrary: PhotoLibrary {
     var duringDeletion: () async -> Void = {}
     /// Called when Hold Still is killed.
     var onCrash: () -> Void = {}
+    let disks = FakeDisks()
     let journalFolder = FileManager.default.temporaryDirectory.appending(path: "hold-still-tests/\(UUID())/Journal")
     let exportFolder = URL(filePath: realpath(FileManager.default.temporaryDirectory.path, nil).map { String(cString: $0) }!)
         .appending(path: "hold-still-tests/\(UUID())/Export folder")
     private var allAlbums: [Album] = []
+    /// By the name of the exported video.
+    private var exportSizes: [String: Int64] = [:]
 
     init() {
         try! FileManager.default.createDirectory(at: exportFolder, withIntermediateDirectories: true)
@@ -123,6 +129,7 @@ final class FakePhotoLibrary: PhotoLibrary {
         effect: LiveEffect = .none,
         isDeletable: Bool = true,
         videoSize: Int64? = 1_000_000,
+        imageSize: Int64? = 1_000_000,
         imageData: Data = TestImage.jpeg,
         resources: [PhotoResource] = [.image, .liveVideo],
         details: PhotoDetails? = nil
@@ -133,8 +140,10 @@ final class FakePhotoLibrary: PhotoLibrary {
             imageData: imageData,
             resources: resources,
             videoData: Data("video of \(id)".utf8),
-            videoSize: videoSize
+            videoSize: videoSize,
+            imageSize: imageSize
         )
+        exportSizes["\(id).MOV"] = (imageSize ?? 0) + (videoSize ?? 0)
     }
 
     func change(_ id: String, _ body: (inout FakePhoto) -> Void) { body(&photos[id]!) }
@@ -161,6 +170,12 @@ final class FakePhotoLibrary: PhotoLibrary {
 
     func videoSize(ofPhoto photoID: String) -> Int64? { photos[photoID]?.videoSize }
 
+    func imageSize(ofPhoto photoID: String) -> Int64? { photos[photoID]?.imageSize }
+
+    func isVideoDownloaded(ofPhoto photoID: String) async -> Bool? {
+        unreadableVideos[photoID] == nil ? !videosOnlyInICloud.contains(photoID) : nil
+    }
+
     func photo(_ photoID: String) -> Photo? { photos[photoID]?.photo }
 
     func details(ofPhoto photoID: String) -> PhotoDetails? { photos[photoID]?.details }
@@ -186,6 +201,7 @@ final class FakePhotoLibrary: PhotoLibrary {
             if let error = failedDownloads[photoID] {
                 continuation.finish(throwing: error)
             } else {
+                disks.use(photos[photoID]!.imageSize ?? 0, on: "library")
                 continuation.yield(.finished(photos[photoID]!.imageData))
                 continuation.finish()
             }
@@ -200,7 +216,10 @@ final class FakePhotoLibrary: PhotoLibrary {
         receive: @escaping @Sendable (Data) throws -> Void
     ) -> AsyncThrowingStream<Double, any Error> {
         videoReads.append(photoID)
-        if usingNetwork { videoDownloads.append(photoID) }
+        if usingNetwork {
+            videoDownloads.append(photoID)
+            disks.use(photos[photoID]?.videoSize ?? 0, on: "library")
+        }
         nonisolated(unsafe) let library = self
         nonisolated(unsafe) var isFinished = false
         return AsyncThrowingStream(unfolding: {
@@ -235,7 +254,9 @@ final class FakePhotoLibrary: PhotoLibrary {
         try willCreate(id)
         await pass(.beforeSavingStill)
         if losesConnectionCreatingStillOf.contains(originalID) { throw FakeError() }
-        addPhoto(id, isLive: false, imageData: imageData, resources: [.image], details: details)
+        let size = sizeOfNewStills ?? photos[originalID]!.imageSize
+        disks.use(size ?? 0, on: "library")
+        addPhoto(id, isLive: false, imageSize: size, imageData: imageData, resources: [.image], details: details)
         alterStill(&photos[id]!)
         for albumID in albumIDs where !albumsThatIgnoreStills.contains(albumID) {
             let position = putsStillsLast ? nil : members[albumID]!.firstIndex(of: originalID)
@@ -263,7 +284,34 @@ final class FakePhotoLibrary: PhotoLibrary {
         await pass(.afterDeleting)
     }
 
+    var spaceUsedByExports: Int64 {
+        exportedFiles.keys.map { exportSizes[($0 as NSString).lastPathComponent] ?? 0 }.reduce(0, +)
+    }
+
     private func readable<T>(_ items: [T]) -> [T] { access == .full ? items : [] }
+}
+
+/// Simulated disks. By default, the library and the export folder share one with plenty of space.
+final class FakeDisks: Disks {
+    /// The bytes free on each disk. A missing disk's space can't be read.
+    var free: [String: Int64] = ["library": 1_000_000_000_000]
+    var libraryDisks = ["library"]
+    var exportDisk = "library"
+    var spaceUsedByExports: () -> Int64 = { 0 }
+
+    func use(_ bytes: Int64, on disk: String) { free[disk]? -= bytes }
+
+    func possibleLibraryDisks() -> [Disk] { libraryDisks.map(disk) }
+
+    func disk(holding folder: URL) -> Disk { disk(exportDisk) }
+
+    func freeSpace(on disk: Disk) -> Int64? {
+        free[disk.id].map { $0 - (disk.id == exportDisk ? spaceUsedByExports() : 0) }
+    }
+
+    private func disk(_ id: String) -> Disk {
+        Disk(id: id, name: "Disk \(id)", folder: FileManager.default.temporaryDirectory)
+    }
 }
 
 extension PhotoDetails {
@@ -327,5 +375,9 @@ private struct Started: @unchecked Sendable {
 }
 
 private func engine(_ library: FakePhotoLibrary, _ terminal: ScriptedTerminal, batchSize: Int) -> RunEngine {
-    RunEngine(library: library, terminal: terminal, journalFolder: library.journalFolder, batchSize: batchSize)
+    library.disks.spaceUsedByExports = { [unowned library] in library.spaceUsedByExports }
+    return RunEngine(
+        library: library, terminal: terminal, disks: library.disks,
+        journalFolder: library.journalFolder, batchSize: batchSize
+    )
 }

@@ -11,7 +11,7 @@ import Testing
 
     @Test(arguments: [
         "\"Date added\" and the names on faces will be lost",
-        "Use it only on disposable photos",
+        "Hold Still hasn't been fully tested yet. Use it only on disposable photos",
         "Titles may be lost",
         "deleted from all your devices",
         "Shared Library: Hold Still may not detect shared photos",

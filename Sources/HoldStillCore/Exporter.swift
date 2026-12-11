@@ -20,9 +20,15 @@ struct Exporter {
     let interface: CommandLineInterface
     let journal: Journal
 
-    /// Makes an export unless the folder already holds a verified one from an earlier run.
+    /// Whether the folder seems to hold an export from an earlier run, without checking what's in it.
+    func mayHaveExport(_ photoID: Photo.ID) -> Bool {
+        guard let export = journal.entry(for: photoID)?.export, folder.contains(export.url) else { return false }
+        return [export.imageName, export.videoName].allSatisfy {
+            FileManager.default.fileExists(atPath: export.url.appending(path: $0).path)
+        }
+    }
+
     func export(_ photoID: Photo.ID, filename: String?, imageData: Data) async throws {
-        if await hasVerifiedExport(photoID) { return }
         do {
             try await makeExport(photoID, filename: filename, imageData: imageData)
         } catch let error as JournalError {

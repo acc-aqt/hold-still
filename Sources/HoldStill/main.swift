@@ -16,6 +16,7 @@ Task.detached {
     await RunEngine(
         library: PhotosPhotoLibrary(),
         terminal: StandardTerminal(),
+        disks: MacDisks(),
         journalFolder: .applicationSupportDirectory.appending(path: "Hold Still/Journal")
     ).run()
     exit(0)

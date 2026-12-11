@@ -126,6 +126,8 @@ public protocol PhotoLibrary {
     func albums(containingPhoto photoID: Photo.ID) -> [Album]
     /// Total size in bytes of the photo's video data, or nil when Photos doesn't report it.
     func videoSize(ofPhoto photoID: Photo.ID) -> Int64?
+    /// Size in bytes of the photo's unmodified image data, or nil when Photos doesn't report it.
+    func imageSize(ofPhoto photoID: Photo.ID) -> Int64?
 
     func photo(_ photoID: Photo.ID) -> Photo?
     func details(ofPhoto photoID: Photo.ID) -> PhotoDetails?
@@ -134,6 +136,8 @@ public protocol PhotoLibrary {
     func imageData(ofPhoto photoID: Photo.ID) async throws -> Data
     /// Whether the photo's unmodified image data can be read without using the network, or nil when Photos doesn't say.
     func isImageDownloaded(ofPhoto photoID: Photo.ID) async -> Bool?
+    /// The same for the photo's unmodified video.
+    func isVideoDownloaded(ofPhoto photoID: Photo.ID) async -> Bool?
     /// Downloads the photo's unmodified image data from iCloud, without its video.
     func downloadImageData(ofPhoto photoID: Photo.ID) -> AsyncThrowingStream<DownloadEvent, any Error>
     func videoFilename(ofPhoto photoID: Photo.ID) -> String?

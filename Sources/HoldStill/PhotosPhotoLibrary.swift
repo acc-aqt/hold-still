@@ -32,6 +32,10 @@ struct PhotosPhotoLibrary: PhotoLibrary {
         return sizes.reduce(0, +)
     }
 
+    func imageSize(ofPhoto photoID: Photo.ID) -> Int64? {
+        asset(photoID).flatMap(imageResource)?.__dataSize?.int64Value
+    }
+
     func photo(_ photoID: Photo.ID) -> Photo? {
         asset(photoID).map(photo)
     }
@@ -73,9 +77,17 @@ struct PhotosPhotoLibrary: PhotoLibrary {
         throw LibraryFailure.incompleteData
     }
 
-    /// Asks for the data without the network, and stops at the first of it or at Photos' reason for having none.
     func isImageDownloaded(ofPhoto photoID: Photo.ID) async -> Bool? {
-        guard let asset = asset(photoID), let resource = imageResource(of: asset) else { return nil }
+        await isDownloaded(asset(photoID).flatMap(imageResource))
+    }
+
+    func isVideoDownloaded(ofPhoto photoID: Photo.ID) async -> Bool? {
+        await isDownloaded(asset(photoID).flatMap(videoResource))
+    }
+
+    /// Asks for the data without the network, and stops at the first of it or at Photos' reason for having none.
+    private func isDownloaded(_ resource: PHAssetResource?) async -> Bool? {
+        guard let resource else { return nil }
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = false
         let (answers, continuation) = AsyncStream.makeStream(of: Bool.self)
