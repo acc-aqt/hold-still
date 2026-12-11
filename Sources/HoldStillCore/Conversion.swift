@@ -231,8 +231,7 @@ struct Conversion {
     }
 
     private func existingStill(of originalID: Photo.ID) -> Photo.ID? {
-        guard let stillID = journal.entry(for: originalID)?.stillID, library.photo(stillID) != nil else { return nil }
-        return stillID
+        journal.existingStill(of: originalID, in: library)
     }
 
     private mutating func createStill(

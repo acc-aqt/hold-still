@@ -124,7 +124,7 @@ public struct RunEngine {
         var earlier = EarlierRuns()
         for entry in journal.all where entry.state != .originalDeleted {
             guard let stillID = entry.stillID else { continue }
-            let stillExists = library.photo(stillID) != nil
+            let stillExists = journal.existingStill(of: entry.originalID, in: library) != nil
             switch library.photo(entry.originalID) {
             case nil where stillExists:
                 try journal.record(.originalDeleted, entry.originalID)
@@ -143,8 +143,7 @@ public struct RunEngine {
 
     private func photosWithLostStills(_ photos: [SelectedPhoto], _ journal: Journal) -> [Photo.ID] {
         photos.map(\.id).filter { originalID in
-            guard let stillID = journal.entry(for: originalID)?.stillID else { return false }
-            return library.photo(stillID) == nil
+            journal.entry(for: originalID)?.stillID != nil && journal.existingStill(of: originalID, in: library) == nil
         }
     }
 
@@ -166,7 +165,7 @@ public struct RunEngine {
                 preview.skipped[.recovered, default: SpaceEstimate()].add(size)
                 continue
             }
-            if let stillID = entry?.stillID, library.photo(stillID) != nil {
+            if journal.existingStill(of: photo.id, in: library) != nil {
                 preview.alreadyHaveStills += 1
             }
             preview.photosToConvert.append(SelectedPhoto(id: photo.id, albumID: albumID))

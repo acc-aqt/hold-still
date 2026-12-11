@@ -73,6 +73,12 @@ final class Journal {
 
     func entry(for originalID: Photo.ID) -> JournalEntry? { entries[originalID] }
 
+    /// The still that replaces the original, if it's in the library now.
+    func existingStill(of originalID: Photo.ID, in library: any PhotoLibrary) -> Photo.ID? {
+        guard let stillID = entry(for: originalID)?.stillID, library.photo(stillID) != nil else { return nil }
+        return stillID
+    }
+
     /// Returns once the entry is safely on disk.
     func record(
         _ state: JournalEntry.State,

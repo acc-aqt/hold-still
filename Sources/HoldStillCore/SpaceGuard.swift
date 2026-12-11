@@ -52,7 +52,7 @@ struct SpaceGuard {
         if await library.isImageDownloaded(ofPhoto: photoID) != true {
             need.library += imageSize
         }
-        if let stillID = journal.entry(for: photoID)?.stillID, library.photo(stillID) != nil {
+        if let stillID = journal.existingStill(of: photoID, in: library) {
             // It's read to check it, so it's downloaded if Photos has moved it to iCloud.
             if await library.isImageDownloaded(ofPhoto: stillID) != true {
                 need.library += assumedSize(library.imageSize(ofPhoto: stillID))
